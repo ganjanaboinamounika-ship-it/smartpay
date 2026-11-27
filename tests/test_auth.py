@@ -1,8 +1,13 @@
 from app.core.security import hash_password
-from app.models import User, UserRole
-
-
-def test_register_user(client):
+from app.models import (
+    LedgerAccount,
+    LedgerAccountType,
+    User,
+    UserRole,
+    Wallet,
+)
+from sqlalchemy import select
+def test_register_user(client, db_session):
     response = client.post(
         "/api/v1/auth/register",
         json={
@@ -15,6 +20,25 @@ def test_register_user(client):
     assert response.json()["email"] == "newuser@example.com"
     assert response.json()["role"] == "CUSTOMER"
 
+    user = db_session.scalar(
+        select(User).where(User.email == "newuser@example.com")
+    )
+    assert user is not None
+
+    wallet = db_session.scalar(
+        select(Wallet).where(Wallet.user_id == user.id)
+    )
+    assert wallet is not None
+    assert wallet.currency == "INR"
+    assert wallet.status == "ACTIVE"
+
+    ledger_account = db_session.scalar(
+        select(LedgerAccount).where(
+            LedgerAccount.wallet_id == wallet.id
+        )
+    )
+    assert ledger_account is not None
+    assert ledger_account.account_type == LedgerAccountType.WALLET.value
 
 def test_duplicate_email_registration(client):
     data = {

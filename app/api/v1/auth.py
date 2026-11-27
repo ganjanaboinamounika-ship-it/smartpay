@@ -1,12 +1,14 @@
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy import select
 from sqlalchemy.orm import Session
+from sqlalchemy.exc import IntegrityError
 
 from app.api.dependencies import get_current_user
 from app.core.database import get_db
 from app.core.jwt import create_access_token
 from app.core.security import hash_password, verify_password
 from app.models import User, UserRole
+from app.services.wallet_service import create_wallet
 from app.schemas.auth import (
     TokenResponse,
     UserLogin,
@@ -47,9 +49,35 @@ def register(
         is_active=True,
     )
 
-    db.add(user)
-    db.commit()
-    db.refresh(user)
+    try:
+        db.add(user)
+        db.flush()
+
+        # Automatically create the wallet and ledger account.
+        create_wallet(db, user)
+
+        # Save the user and wallet together.
+        db.commit()
+        db.refresh(user)
+
+    except IntegrityError:
+        db.rollback()
+
+        existing_user = db.scalar(
+            select(User).where(User.email == user_data.email)
+        )
+
+        if existing_user:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Email is already registered",
+            )
+
+        raise
+
+    except Exception:
+        db.rollback()
+        raise
 
     return user
 

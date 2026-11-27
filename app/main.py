@@ -10,6 +10,7 @@ from app.api.v1.rbac import router as rbac_router
 from app.api.v1.webhooks import router as webhooks_router
 from app.core.config import settings
 from app.core.redis import check_redis_connection
+from app.api.v1.wallets import router as wallets_router
 
 
 app = FastAPI(
@@ -47,6 +48,7 @@ app.include_router(auth_router, prefix="/api/v1")
 app.include_router(rbac_router, prefix="/api/v1")
 app.include_router(payments_router, prefix="/api/v1")
 app.include_router(webhooks_router, prefix="/api/v1")
+app.include_router(wallets_router, prefix="/api/v1")
 
 
 # Mock gateway is available only in development and testing.

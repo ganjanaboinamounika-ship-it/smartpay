@@ -8,6 +8,7 @@ from app.schemas.payment import (
     PaymentCreate,
     PaymentResponse,
 )
+from app.schemas.wallet import WalletBalanceResponse
 
 __all__ = [
     "TokenResponse",
