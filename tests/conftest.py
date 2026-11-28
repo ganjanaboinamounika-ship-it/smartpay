@@ -55,9 +55,12 @@ def client(db_session):
     def override_get_db():
         try:
             yield db_session
+        except Exception:
+            db_session.rollback()
+            raise
         finally:
-            pass
-
+            if db_session.in_transaction():
+                db_session.rollback()
     app.dependency_overrides[get_db] = override_get_db
 
     try:

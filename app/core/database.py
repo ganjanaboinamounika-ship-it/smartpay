@@ -26,5 +26,10 @@ def get_db():
 
     try:
         yield db
+    except Exception:
+        db.rollback()
+        raise
     finally:
+        if db.in_transaction():
+            db.rollback()
         db.close()

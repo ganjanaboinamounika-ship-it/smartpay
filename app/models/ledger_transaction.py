@@ -12,6 +12,7 @@ class LedgerTransactionType(str, Enum):
     TRANSFER = "TRANSFER"
     REFUND = "REFUND"
     ADJUSTMENT = "ADJUSTMENT"
+    PAYMENT = "PAYMENT"
 
 
 class LedgerTransactionStatus(str, Enum):
@@ -25,7 +26,7 @@ class LedgerTransaction(Base):
 
     __table_args__ = (
         CheckConstraint(
-            "transaction_type IN ('TOPUP', 'TRANSFER', 'REFUND', 'ADJUSTMENT')",
+            "transaction_type IN ('TOPUP', 'TRANSFER', 'REFUND', 'ADJUSTMENT', 'PAYMENT')",
             name="ck_ledger_transaction_type",
         ),
         CheckConstraint(

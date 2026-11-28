@@ -1,6 +1,9 @@
 from types import SimpleNamespace
 
+import pytest
+
 import app.services.payment_verification_service as verification_service
+import app.services.wallet_service as wallet_service
 
 
 def register_and_login(client, email="paymentuser@example.com"):
@@ -25,7 +28,7 @@ def register_and_login(client, email="paymentuser@example.com"):
     return response.json()["access_token"]
 
 
-def create_test_payment(client, token, key="payment-key-001", amount="100.00"):
+def create_test_payment(client, token, key="payment-key-001", amount="100.00", payment_method="UPI"):
     return client.post(
         "/api/v1/payments/create",
         headers={
@@ -35,7 +38,7 @@ def create_test_payment(client, token, key="payment-key-001", amount="100.00"):
         json={
             "amount": amount,
             "currency": "INR",
-            "payment_method": "UPI",
+            "payment_method": payment_method,
         },
     )
 
@@ -272,3 +275,329 @@ def test_payment_not_found(client):
     )
 
     assert response.status_code == 404
+
+def top_up_test_wallet(client, token, key="wallet-payment-fund-001"):
+    return client.post(
+        "/api/v1/wallet/top-up",
+        headers={
+            "Authorization": f"Bearer {token}",
+            "Idempotency-Key": key,
+        },
+        json={"amount": "500.00"},
+    )
+
+
+def get_test_wallet_balance(client, token):
+    return client.get(
+        "/api/v1/wallet/balance",
+        headers={"Authorization": f"Bearer {token}"},
+    ).json()["balance"]
+
+
+def test_wallet_payment_success(client, monkeypatch):
+    token = register_and_login(client, "walletpayment@example.com")
+
+    funding = top_up_test_wallet(client, token)
+    assert funding.status_code == 201
+
+    payment = create_test_payment(
+        client,
+        token,
+        key="wallet-payment-create-001",
+        amount="100.00",
+        payment_method="WALLET",
+    )
+    assert payment.status_code == 201
+
+    monkeypatch.setattr(
+        verification_service,
+        "record_transaction_and_count",
+        lambda **kwargs: 1,
+    )
+    monkeypatch.setattr(
+        verification_service,
+        "dispatch_webhook_deliveries",
+        lambda deliveries: None,
+    )
+    monkeypatch.setattr(
+        verification_service,
+        "process_mock_payment",
+        lambda **kwargs: pytest.fail(
+            "Wallet payments must not use the mock gateway."
+        ),
+    )
+
+    response = client.post(
+        "/api/v1/payments/verify",
+        headers={"Authorization": f"Bearer {token}"},
+        json={"payment_id": payment.json()["id"]},
+    )
+
+    assert response.status_code == 200
+    assert response.json()["status"] == "SUCCESS"
+    assert response.json()["gateway_transaction_id"] is None
+    assert get_test_wallet_balance(client, token) == "400.00"
+
+    history = client.get(
+        "/api/v1/wallet/transactions",
+        headers={"Authorization": f"Bearer {token}"},
+    ).json()
+
+    payment_entries = [
+        item for item in history["items"]
+        if item["transaction_type"] == "PAYMENT"
+    ]
+
+    assert len(payment_entries) == 1
+    assert payment_entries[0]["direction"] == "DEBIT"
+    assert payment_entries[0]["amount"] == "100.00"
+
+
+def test_wallet_payment_rejects_insufficient_balance(client, monkeypatch):
+    token = register_and_login(
+        client,
+        "walletinsufficient@example.com",
+    )
+
+    payment = create_test_payment(
+        client,
+        token,
+        key="wallet-payment-insufficient-001",
+        amount="100.00",
+        payment_method="WALLET",
+    )
+    assert payment.status_code == 201
+
+    monkeypatch.setattr(
+        verification_service,
+        "record_transaction_and_count",
+        lambda **kwargs: 1,
+    )
+    monkeypatch.setattr(
+        verification_service,
+        "dispatch_webhook_deliveries",
+        lambda deliveries: None,
+    )
+
+    response = client.post(
+        "/api/v1/payments/verify",
+        headers={"Authorization": f"Bearer {token}"},
+        json={"payment_id": payment.json()["id"]},
+    )
+
+    assert response.status_code == 200
+    assert response.json()["status"] == "FAILED"
+    assert get_test_wallet_balance(client, token) == "0.00"
+
+
+def test_high_risk_wallet_payment_does_not_debit_wallet(
+    client,
+    monkeypatch,
+):
+    token = register_and_login(
+        client,
+        "wallethighrisk@example.com",
+    )
+
+    funding = top_up_test_wallet(
+        client,
+        token,
+        key="wallet-highrisk-fund-001",
+    )
+    assert funding.status_code == 201
+
+    payment = create_test_payment(
+        client,
+        token,
+        key="wallet-highrisk-payment-001",
+        amount="100.00",
+        payment_method="WALLET",
+    )
+    assert payment.status_code == 201
+
+    monkeypatch.setattr(
+        verification_service,
+        "record_transaction_and_count",
+        lambda **kwargs: 1,
+    )
+    monkeypatch.setattr(
+        verification_service,
+        "evaluate_payment",
+        lambda **kwargs: SimpleNamespace(
+            total_score=85,
+            risk_level="HIGH",
+        ),
+    )
+    monkeypatch.setattr(
+        verification_service,
+        "dispatch_webhook_deliveries",
+        lambda deliveries: None,
+    )
+    monkeypatch.setattr(
+        verification_service,
+        "process_mock_payment",
+        lambda **kwargs: pytest.fail(
+            "Wallet payments must not use the mock gateway."
+        ),
+    )
+
+    response = client.post(
+        "/api/v1/payments/verify",
+        headers={"Authorization": f"Bearer {token}"},
+        json={"payment_id": payment.json()["id"]},
+    )
+
+    assert response.status_code == 200
+    assert response.json()["status"] == "FAILED"
+    assert response.json()["risk_level"] == "HIGH"
+    assert get_test_wallet_balance(client, token) == "500.00"
+
+
+def test_repeated_wallet_payment_verification_does_not_debit_twice(
+    client,
+    monkeypatch,
+):
+    token = register_and_login(
+        client,
+        "walletduplicate@example.com",
+    )
+
+    funding = top_up_test_wallet(
+        client,
+        token,
+        key="wallet-duplicate-fund-001",
+    )
+    assert funding.status_code == 201
+
+    payment = create_test_payment(
+        client,
+        token,
+        key="wallet-duplicate-payment-001",
+        amount="100.00",
+        payment_method="WALLET",
+    )
+    assert payment.status_code == 201
+
+    monkeypatch.setattr(
+        verification_service,
+        "record_transaction_and_count",
+        lambda **kwargs: 1,
+    )
+    monkeypatch.setattr(
+        verification_service,
+        "dispatch_webhook_deliveries",
+        lambda deliveries: None,
+    )
+
+    payload = {"payment_id": payment.json()["id"]}
+    headers = {"Authorization": f"Bearer {token}"}
+
+    first = client.post(
+        "/api/v1/payments/verify",
+        headers=headers,
+        json=payload,
+    )
+    second = client.post(
+        "/api/v1/payments/verify",
+        headers=headers,
+        json=payload,
+    )
+
+    assert first.status_code == 200
+    assert second.status_code == 200
+    assert first.json()["status"] == "SUCCESS"
+    assert second.json()["status"] == "SUCCESS"
+    assert get_test_wallet_balance(client, token) == "400.00"
+
+    history = client.get(
+        "/api/v1/wallet/transactions",
+        headers=headers,
+    ).json()
+
+    payment_entries = [
+        item for item in history["items"]
+        if item["transaction_type"] == "PAYMENT"
+    ]
+    assert len(payment_entries) == 1
+
+def test_wallet_payment_rolls_back_on_unexpected_ledger_error(
+    client,
+    monkeypatch,
+):
+    token = register_and_login(
+        client,
+        "walletrollback@example.com",
+    )
+
+    funding = top_up_test_wallet(
+        client,
+        token,
+        key="wallet-rollback-fund-001",
+    )
+    assert funding.status_code == 201
+
+    payment = create_test_payment(
+        client,
+        token,
+        key="wallet-rollback-payment-001",
+        amount="100.00",
+        payment_method="WALLET",
+    )
+    assert payment.status_code == 201
+
+    monkeypatch.setattr(
+        verification_service,
+        "record_transaction_and_count",
+        lambda **kwargs: 1,
+    )
+
+    original_debit = wallet_service.debit_wallet_for_payment
+
+    def debit_then_fail(*args, **kwargs):
+        original_debit(*args, **kwargs)
+        raise RuntimeError("Simulated unexpected ledger failure")
+
+    monkeypatch.setattr(
+        verification_service,
+        "debit_wallet_for_payment",
+        debit_then_fail,
+    )
+
+    test_client = client.__class__(
+        client.app,
+        raise_server_exceptions=False,
+    )
+
+    headers = {"Authorization": f"Bearer {token}"}
+
+    response = test_client.post(
+        "/api/v1/payments/verify",
+        headers=headers,
+        json={"payment_id": payment.json()["id"]},
+    )
+
+    assert response.status_code == 500
+
+    # The wallet balance must remain unchanged.
+    assert get_test_wallet_balance(client, token) == "500.00"
+
+    # The payment must remain pending.
+    payment_response = client.get(
+        f"/api/v1/payments/{payment.json()['id']}",
+        headers=headers,
+    )
+    assert payment_response.status_code == 200
+    assert payment_response.json()["status"] == "PENDING"
+
+    # No payment debit entry may remain.
+    history = client.get(
+        "/api/v1/wallet/transactions",
+        headers=headers,
+    ).json()
+
+    payment_entries = [
+        item for item in history["items"]
+        if item["transaction_type"] == "PAYMENT"
+    ]
+
+    assert payment_entries == []

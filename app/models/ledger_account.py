@@ -16,6 +16,7 @@ from app.core.database import Base
 class LedgerAccountType(str, Enum):
     WALLET = "WALLET"
     SYSTEM_FUNDING = "SYSTEM_FUNDING"
+    SYSTEM_SETTLEMENT = "SYSTEM_SETTLEMENT"
 
 
 class LedgerAccountStatus(str, Enum):
@@ -37,7 +38,8 @@ class LedgerAccount(Base):
         ),
         CheckConstraint(
             "(account_type = 'WALLET' AND wallet_id IS NOT NULL) "
-            "OR (account_type = 'SYSTEM_FUNDING' AND wallet_id IS NULL)",
+            "OR (account_type IN ('SYSTEM_FUNDING', 'SYSTEM_SETTLEMENT') "
+            "AND wallet_id IS NULL)",
             name="ck_ledger_account_wallet_relationship",
         ),
         CheckConstraint(

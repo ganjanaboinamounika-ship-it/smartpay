@@ -23,6 +23,7 @@ from app.services.ledger_service import (
 
 
 SYSTEM_FUNDING_ACCOUNT_REFERENCE = "SMARTPAY-SYSTEM-FUNDING"
+SYSTEM_SETTLEMENT_ACCOUNT_REFERENCE = "SMARTPAY-SYSTEM-SETTLEMENT"
 
 
 class WalletError(ValueError):
@@ -185,6 +186,153 @@ def get_system_funding_account(db: Session) -> LedgerAccount:
         )
 
     return account
+
+
+def get_system_settlement_account(db: Session) -> LedgerAccount:
+    """Get or safely create the system settlement ledger account."""
+
+    account = db.scalar(
+        select(LedgerAccount).where(
+            LedgerAccount.account_reference
+            == SYSTEM_SETTLEMENT_ACCOUNT_REFERENCE
+        )
+    )
+
+    if account is None:
+        account = LedgerAccount(
+            wallet_id=None,
+            account_reference=SYSTEM_SETTLEMENT_ACCOUNT_REFERENCE,
+            account_type=LedgerAccountType.SYSTEM_SETTLEMENT.value,
+            currency="INR",
+            status=LedgerAccountStatus.ACTIVE.value,
+        )
+
+        try:
+            with db.begin_nested():
+                db.add(account)
+                db.flush()
+        except IntegrityError:
+            account = db.scalar(
+                select(LedgerAccount).where(
+                    LedgerAccount.account_reference
+                    == SYSTEM_SETTLEMENT_ACCOUNT_REFERENCE
+                )
+            )
+
+            if account is None:
+                raise WalletError(
+                    "System settlement account could not be created."
+                )
+
+    if account.account_type != LedgerAccountType.SYSTEM_SETTLEMENT.value:
+        raise WalletError(
+            "System settlement account has an invalid account type."
+        )
+
+    if account.status != LedgerAccountStatus.ACTIVE.value:
+        raise WalletError(
+            "System settlement account is not active."
+        )
+
+    return account
+
+
+
+def debit_wallet_for_payment(
+    db: Session,
+    user_id: int,
+    amount: Decimal,
+    transaction_reference: str,
+):
+    """Debit a wallet and credit system settlement for a payment.
+
+    The caller controls commit and rollback so the payment and ledger
+    transaction can be completed atomically.
+    """
+
+    if isinstance(amount, float):
+        raise WalletError("Amount must not be a floating-point number.")
+
+    try:
+        amount = Decimal(str(amount))
+    except (InvalidOperation, TypeError, ValueError) as exc:
+        raise WalletError("Invalid payment amount.") from exc
+
+    if not amount.is_finite() or amount <= Decimal("0"):
+        raise WalletError("Payment amount must be greater than zero.")
+
+    if amount.as_tuple().exponent < -2:
+        raise WalletError(
+            "Payment amount cannot have more than two decimal places."
+        )
+
+    if amount >= Decimal("1000000000000"):
+        raise WalletError("Payment amount exceeds the supported limit.")
+
+    if not isinstance(transaction_reference, str):
+        raise WalletError("Invalid payment transaction reference.")
+
+    transaction_reference = transaction_reference.strip()
+
+    if not transaction_reference:
+        raise WalletError("Payment transaction reference is required.")
+
+    if len(transaction_reference) > 100:
+        raise WalletError("Payment transaction reference is too long.")
+
+    wallet = db.scalar(
+        select(Wallet)
+        .where(Wallet.user_id == user_id)
+        .with_for_update()
+    )
+
+    if wallet is None:
+        raise WalletError("Wallet not found.")
+
+    if wallet.status != WalletStatus.ACTIVE.value:
+        raise WalletError("Wallet is not active. Payment is not allowed.")
+
+    wallet_account = get_wallet_ledger_account(db, wallet.id)
+
+    if wallet_account.status != LedgerAccountStatus.ACTIVE.value:
+        raise WalletError("Wallet ledger account is not active.")
+
+    if wallet_account.currency != "INR":
+        raise WalletError("Only INR wallet payments are supported.")
+
+    available_balance = get_wallet_balance(db, wallet.id)
+
+    if available_balance < amount:
+        raise WalletError("Insufficient wallet balance.")
+
+    settlement_account = get_system_settlement_account(db)
+
+    try:
+        transaction = post_ledger_transaction(
+            db=db,
+            transaction_type=LedgerTransactionType.PAYMENT,
+            transaction_reference=transaction_reference,
+            description="Wallet payment settlement",
+            entries=[
+                {
+                    "ledger_account_id": wallet_account.id,
+                    "entry_type": LedgerEntryType.DEBIT,
+                    "amount": amount,
+                    "currency": "INR",
+                },
+                {
+                    "ledger_account_id": settlement_account.id,
+                    "entry_type": LedgerEntryType.CREDIT,
+                    "amount": amount,
+                    "currency": "INR",
+                },
+            ],
+        )
+    except LedgerValidationError as exc:
+        raise WalletError(str(exc)) from exc
+
+    return transaction
+
 
 def top_up_wallet(
     db: Session,
