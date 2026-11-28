@@ -94,6 +94,11 @@ class WebhookDelivery(Base):
             "status",
             "next_retry_at",
         ),
+        Index(
+            "ix_webhook_delivery_status_processing",
+            "status",
+            "processing_started_at",
+        ),
     )
 
     id: Mapped[int] = mapped_column(
@@ -166,6 +171,16 @@ class WebhookDelivery(Base):
 
     next_retry_at: Mapped[datetime | None] = mapped_column(
         DateTime,
+        nullable=True,
+    )
+
+    processing_started_at: Mapped[datetime | None] = mapped_column(
+        DateTime,
+        nullable=True,
+    )
+
+    processing_token: Mapped[str | None] = mapped_column(
+        String(36),
         nullable=True,
     )
 

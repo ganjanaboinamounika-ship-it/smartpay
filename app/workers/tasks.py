@@ -1,6 +1,6 @@
-
 import json
 import logging
+import uuid
 
 from datetime import datetime, timedelta, timezone
 
@@ -22,16 +22,49 @@ from app.services.webhook_url_service import validate_webhook_url
 
 logger = logging.getLogger(__name__)
 
+WEBHOOK_PROCESSING_LEASE = timedelta(minutes=5)
+
 
 def utc_now():
     return datetime.now(timezone.utc).replace(tzinfo=None)
+
+
+def finish_delivery_if_owned(
+    db,
+    delivery_id: int,
+    processing_token: str,
+    values: dict,
+) -> bool:
+    """
+    Update a delivery only if this worker still owns its processing token.
+
+    This prevents an expired worker from overwriting a newer worker's result.
+    """
+
+    result = db.execute(
+        update(WebhookDelivery)
+        .where(
+            WebhookDelivery.id == delivery_id,
+            WebhookDelivery.status == "PROCESSING",
+            WebhookDelivery.processing_token == processing_token,
+        )
+        .values(**values)
+        .execution_options(synchronize_session=False)
+    )
+
+    if result.rowcount != 1:
+        db.rollback()
+        return False
+
+    db.commit()
+    return True
 
 
 @celery_app.task(name="smartpay.test_task")
 def test_task(name: str):
     message = f"Hello {name}! Celery is working with SMARTPAY."
 
-    print(message)
+    logger.info(message)
 
     return {
         "status": "SUCCESS",
@@ -45,7 +78,6 @@ def test_task(name: str):
     max_retries=4,
 )
 def deliver_webhook(self, delivery_id: int):
-
     db = SessionLocal()
 
     try:
@@ -75,7 +107,9 @@ def deliver_webhook(self, delivery_id: int):
                 "delivery_id": delivery_id,
             }
 
-        # Atomically mark exhausted deliveries as FAILED.
+        now = utc_now()
+
+        # Mark pending deliveries with exhausted attempts as FAILED.
         exhausted = db.execute(
             update(WebhookDelivery)
             .where(
@@ -86,6 +120,8 @@ def deliver_webhook(self, delivery_id: int):
             .values(
                 status="FAILED",
                 next_retry_at=None,
+                processing_started_at=None,
+                processing_token=None,
                 last_error="Maximum delivery attempts reached",
             )
             .execution_options(synchronize_session=False)
@@ -100,20 +136,28 @@ def deliver_webhook(self, delivery_id: int):
                 "delivery_id": delivery_id,
             }
 
+        # Give this worker a unique ownership token.
+        processing_token = str(uuid.uuid4())
+
         # Atomically claim the pending delivery.
-        # Only one worker can successfully perform this update.
         claim = db.execute(
             update(WebhookDelivery)
             .where(
                 WebhookDelivery.id == delivery_id,
                 WebhookDelivery.status == "PENDING",
                 WebhookDelivery.attempts < WebhookDelivery.max_attempts,
+                (
+                    WebhookDelivery.next_retry_at.is_(None)
+                    | (WebhookDelivery.next_retry_at <= now)
+                ),
             )
             .values(
                 status="PROCESSING",
                 attempts=WebhookDelivery.attempts + 1,
                 last_error=None,
                 next_retry_at=None,
+                processing_started_at=now,
+                processing_token=processing_token,
             )
             .execution_options(synchronize_session=False)
         )
@@ -148,19 +192,31 @@ def deliver_webhook(self, delivery_id: int):
         endpoint = delivery.endpoint
 
         if not endpoint.is_active:
-            delivery.status = "FAILED"
-            delivery.last_error = "Webhook endpoint is inactive"
-            delivery.next_retry_at = None
-            db.commit()
+            completed = finish_delivery_if_owned(
+                db,
+                delivery_id,
+                processing_token,
+                {
+                    "status": "FAILED",
+                    "last_error": "Webhook endpoint is inactive",
+                    "next_retry_at": None,
+                    "processing_started_at": None,
+                    "processing_token": None,
+                },
+            )
 
             return {
-                "status": "FAILED",
+                "status": "FAILED" if completed else "STALE_WORKER",
                 "message": "Webhook endpoint is inactive",
                 "delivery_id": delivery_id,
             }
 
+        response_status_code = None
+        response_body = None
+        error_message = None
+
+        # Only URL validation, signing, and HTTP operations are caught here.
         try:
-            # Revalidate URL immediately before sending.
             validate_webhook_url(endpoint.url)
 
             secret = decrypt_webhook_secret(
@@ -196,71 +252,103 @@ def deliver_webhook(self, delivery_id: int):
                 timeout=timeout,
                 follow_redirects=False,
             ) as client:
-
                 response = client.post(
                     endpoint.url,
                     content=payload_bytes,
                     headers=headers,
                 )
 
-            delivery.http_status_code = response.status_code
-            delivery.response_body = response.text[:4000]
+            response_status_code = response.status_code
+            response_body = response.text[:4000]
 
-            if 200 <= response.status_code < 300:
-                delivery.status = "DELIVERED"
-                delivery.delivered_at = utc_now()
-                delivery.next_retry_at = None
-                delivery.last_error = None
-
-                db.commit()
-
-                return {
-                    "status": "DELIVERED",
-                    "delivery_id": delivery_id,
-                    "http_status_code": response.status_code,
-                    "attempts": delivery.attempts,
-                }
-
-            raise RuntimeError(
-                f"Webhook receiver returned HTTP {response.status_code}"
-            )
+            if not 200 <= response.status_code < 300:
+                error_message = (
+                    f"Webhook receiver returned HTTP {response.status_code}"
+                )
 
         except Exception as exc:
+            error_message = str(exc)[:4000]
 
-            delivery.last_error = str(exc)[:4000]
+        # Database completion is outside the HTTP exception handler.
+        if error_message is None:
+            completed = finish_delivery_if_owned(
+                db,
+                delivery_id,
+                processing_token,
+                {
+                    "status": "DELIVERED",
+                    "http_status_code": response_status_code,
+                    "response_body": response_body,
+                    "delivered_at": utc_now(),
+                    "next_retry_at": None,
+                    "last_error": None,
+                    "processing_started_at": None,
+                    "processing_token": None,
+                },
+            )
 
-            if delivery.attempts >= delivery.max_attempts:
-                delivery.status = "FAILED"
-                delivery.next_retry_at = None
-
-                db.commit()
-
+            if not completed:
                 return {
-                    "status": "FAILED",
+                    "status": "STALE_WORKER",
                     "delivery_id": delivery_id,
-                    "attempts": delivery.attempts,
-                    "error": delivery.last_error,
                 }
 
+            return {
+                "status": "DELIVERED",
+                "delivery_id": delivery_id,
+                "http_status_code": response_status_code,
+                "attempts": delivery.attempts,
+            }
+
+        if delivery.attempts >= delivery.max_attempts:
+            final_status = "FAILED"
+            next_retry_at = None
+            result_status = "FAILED"
+        else:
             retry_delay = min(
                 30 * (2 ** (delivery.attempts - 1)),
                 300,
             )
 
-            delivery.status = "PENDING"
-
-            delivery.next_retry_at = (
+            next_retry_at = (
                 utc_now() + timedelta(seconds=retry_delay)
             )
 
-            db.commit()
+            final_status = "PENDING"
+            result_status = "RETRY_SCHEDULED"
 
+        completed = finish_delivery_if_owned(
+            db,
+            delivery_id,
+            processing_token,
+            {
+                "status": final_status,
+                "http_status_code": response_status_code,
+                "response_body": response_body,
+                "last_error": error_message,
+                "next_retry_at": next_retry_at,
+                "processing_started_at": None,
+                "processing_token": None,
+            },
+        )
+
+        if not completed:
             return {
-                "status": "RETRY_SCHEDULED",
+                "status": "STALE_WORKER",
                 "delivery_id": delivery_id,
-                "attempts": delivery.attempts,
-                "next_retry_at": delivery.next_retry_at.isoformat(),
             }
+
+        result = {
+            "status": result_status,
+            "delivery_id": delivery_id,
+            "attempts": delivery.attempts,
+            "error": error_message,
+        }
+
+        if next_retry_at is not None:
+            result["next_retry_at"] = next_retry_at.isoformat()
+
+        return result
 
     finally:
         db.close()
@@ -268,25 +356,81 @@ def deliver_webhook(self, delivery_id: int):
 
 @celery_app.task(name="smartpay.recover_pending_webhooks")
 def recover_pending_webhooks():
-
     """
-    Find pending webhook deliveries whose retry time has arrived
-    and submit them to Celery.
+    Recover expired processing leases and submit due pending deliveries.
     """
 
     db = SessionLocal()
 
     try:
         now = utc_now()
+        lease_cutoff = now - WEBHOOK_PROCESSING_LEASE
+
+        # Older PROCESSING rows may have NULL processing_started_at.
+        # Treat them as expired so they cannot remain stuck forever.
+        expired_lease = (
+            WebhookDelivery.status == "PROCESSING",
+            (
+                WebhookDelivery.processing_started_at.is_(None)
+                | (
+                    WebhookDelivery.processing_started_at
+                    <= lease_cutoff
+                )
+            ),
+        )
+
+        # Exhausted deliveries must not be retried again.
+        exhausted = db.execute(
+            update(WebhookDelivery)
+            .where(
+                *expired_lease,
+                WebhookDelivery.attempts >= WebhookDelivery.max_attempts,
+            )
+            .values(
+                status="FAILED",
+                next_retry_at=None,
+                processing_started_at=None,
+                processing_token=None,
+                last_error="Processing lease expired after maximum attempts",
+            )
+            .execution_options(synchronize_session=False)
+        )
+
+        exhausted_count = exhausted.rowcount
+
+        # Requeue expired deliveries that still have attempts remaining.
+        reclaimed = db.execute(
+            update(WebhookDelivery)
+            .where(
+                *expired_lease,
+                WebhookDelivery.attempts < WebhookDelivery.max_attempts,
+            )
+            .values(
+                status="PENDING",
+                next_retry_at=now,
+                processing_started_at=None,
+                processing_token=None,
+                last_error="Processing lease expired; delivery requeued",
+            )
+            .execution_options(synchronize_session=False)
+        )
+
+        reclaimed_count = reclaimed.rowcount
+
+        # Commit lease recovery before submitting Celery tasks.
+        db.commit()
 
         deliveries = db.scalars(
-            select(WebhookDelivery).where(
+            select(WebhookDelivery)
+            .where(
                 WebhookDelivery.status == "PENDING",
                 (
                     WebhookDelivery.next_retry_at.is_(None)
                     | (WebhookDelivery.next_retry_at <= now)
                 ),
-            ).limit(100)
+            )
+            .order_by(WebhookDelivery.id)
+            .limit(100)
         ).all()
 
         delivery_ids = [
@@ -308,9 +452,15 @@ def recover_pending_webhooks():
 
         return {
             "status": "SUCCESS",
+            "expired_reclaimed": reclaimed_count,
+            "expired_failed": exhausted_count,
             "found": len(delivery_ids),
             "submitted": submitted,
         }
+
+    except Exception:
+        db.rollback()
+        raise
 
     finally:
         db.close()

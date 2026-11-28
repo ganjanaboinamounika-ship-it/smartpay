@@ -1,5 +1,6 @@
 from typing import Literal
 
+from cryptography.fernet import Fernet
 from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -50,6 +51,13 @@ class Settings(BaseSettings):
 
             if self.JWT_SECRET in placeholders or self.WEBHOOK_SECRET in placeholders:
                 raise ValueError("Production secrets cannot use example placeholders")
+
+            try:
+                Fernet(self.WEBHOOK_ENCRYPTION_KEY.encode("utf-8"))
+            except (TypeError, ValueError) as exc:
+                raise ValueError(
+                    "Production WEBHOOK_ENCRYPTION_KEY must be a valid Fernet key"
+                ) from exc
 
         return self
 
