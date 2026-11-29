@@ -2,6 +2,7 @@ import os
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from sqlalchemy import text
 
 from app.api.v1.auth import router as auth_router
 from app.api.v1.mock_gateway import router as mock_gateway_router
@@ -9,6 +10,7 @@ from app.api.v1.payments import router as payments_router
 from app.api.v1.rbac import router as rbac_router
 from app.api.v1.webhooks import router as webhooks_router
 from app.core.config import settings
+from app.core.database import engine
 from app.core.redis import check_redis_connection
 from app.api.v1.wallets import router as wallets_router
 
@@ -83,3 +85,23 @@ def redis_health_check():
         "service": "redis",
         "status": "connected" if is_connected else "disconnected",
     }
+
+
+@app.get("/health/db")
+def database_health_check():
+    try:
+        with engine.connect() as connection:
+            connection.execute(text("SELECT 1"))
+
+        return {
+            "success": True,
+            "service": "postgresql",
+            "status": "connected",
+        }
+
+    except Exception:
+        return {
+            "success": False,
+            "service": "postgresql",
+            "status": "disconnected",
+        }
