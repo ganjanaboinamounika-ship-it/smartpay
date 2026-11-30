@@ -29,16 +29,36 @@ app = FastAPI(
     redoc_url="/redoc",
 )
 
-# Allow requests from the SmartPay React frontend.
-frontend_origin = os.getenv("FRONTEND_URL", "").strip().rstrip("/")
+def build_allowed_origins(
+    environment: str,
+    frontend_origin: str = "",
+) -> list[str]:
+    """Build environment-specific CORS origins."""
 
-allowed_origins = [
-    "http://localhost:5173",
-    "http://127.0.0.1:5173",
-]
+    environment = environment.strip().lower()
+    frontend_origin = frontend_origin.strip().rstrip("/")
 
-if frontend_origin:
-    allowed_origins.append(frontend_origin)
+    allowed_origins = []
+
+    if environment in {"development", "testing"}:
+        allowed_origins.extend([
+            "http://localhost:5173",
+            "http://127.0.0.1:5173",
+        ])
+
+    if frontend_origin:
+        allowed_origins.append(frontend_origin)
+
+    return allowed_origins
+
+
+# Allow local frontend origins only outside production.
+frontend_origin = os.getenv("FRONTEND_URL", "")
+
+allowed_origins = build_allowed_origins(
+    settings.ENVIRONMENT,
+    frontend_origin,
+)
 
 app.add_middleware(
     CORSMiddleware,
