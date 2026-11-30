@@ -1,5 +1,6 @@
 
 from datetime import timedelta
+import ipaddress
 from decimal import Decimal
 
 from sqlalchemy.orm import sessionmaker
@@ -83,7 +84,16 @@ def configure_worker_database(monkeypatch, db_session):
 class FakeResponse:
     def __init__(self, status_code=200, text="OK"):
         self.status_code = status_code
-        self.text = text
+        self.body = text.encode("utf-8")
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc_value, traceback):
+        return False
+
+    def iter_raw(self):
+        yield self.body
 
 
 class FakeHTTPClient:
@@ -96,15 +106,25 @@ class FakeHTTPClient:
     def __exit__(self, exc_type, exc_value, traceback):
         return False
 
-    def post(self, *args, **kwargs):
+    def stream(self, *args, **kwargs):
         return self.response
+
+
+class FakePinnedTransport:
+    def close(self):
+        pass
 
 
 def configure_successful_http(monkeypatch, status_code=200):
     monkeypatch.setattr(
         webhook_tasks,
         "validate_webhook_url",
-        lambda url: None,
+        lambda url: [ipaddress.ip_address("1.1.1.1")],
+    )
+    monkeypatch.setattr(
+        webhook_tasks,
+        "PinnedHTTPTransport",
+        lambda hostname, addresses: FakePinnedTransport(),
     )
     monkeypatch.setattr(
         webhook_tasks,
@@ -298,3 +318,79 @@ def test_expired_processing_delivery_with_null_timestamp_is_recovered(
     assert saved.processing_started_at is None
     assert saved.processing_token is None
     assert submitted_ids == [delivery.id]
+
+class FakeFailingStream:
+    def __init__(self, exception):
+        self.exception = exception
+
+    def __enter__(self):
+        raise self.exception
+
+    def __exit__(self, exc_type, exc_value, traceback):
+        return False
+
+
+def test_webhook_response_body_is_limited_to_4096_bytes(
+    db_session, monkeypatch
+):
+    configure_worker_database(monkeypatch, db_session)
+    configure_successful_http(monkeypatch)
+
+    monkeypatch.setattr(
+        webhook_tasks.httpx,
+        "Client",
+        lambda **kwargs: FakeHTTPClient(
+            FakeResponse(200, "X" * 6000)
+        ),
+    )
+
+    delivery = create_test_delivery(db_session)
+
+    result = webhook_tasks.deliver_webhook.run(delivery.id)
+
+    db_session.expire_all()
+    saved = db_session.get(WebhookDelivery, delivery.id)
+
+    assert result["status"] == "DELIVERED"
+    assert saved.status == "DELIVERED"
+    assert len(saved.response_body.encode("utf-8")) == 4096
+    assert saved.response_body == "X" * 4096
+
+
+def test_webhook_request_exception_is_sanitized(
+    db_session, monkeypatch
+):
+    configure_worker_database(monkeypatch, db_session)
+    configure_successful_http(monkeypatch)
+
+    sensitive_details = (
+        "Connection failed for "
+        "https://example.com/webhook?token=super-secret-value"
+    )
+
+    monkeypatch.setattr(
+        webhook_tasks.httpx,
+        "Client",
+        lambda **kwargs: FakeHTTPClient(
+            FakeFailingStream(
+                webhook_tasks.httpx.ConnectError(sensitive_details)
+            )
+        ),
+    )
+
+    delivery = create_test_delivery(db_session)
+
+    result = webhook_tasks.deliver_webhook.run(delivery.id)
+
+    db_session.expire_all()
+    saved = db_session.get(WebhookDelivery, delivery.id)
+
+    assert result["status"] == "RETRY_SCHEDULED"
+    assert saved.status == "PENDING"
+    assert saved.last_error == (
+        "Webhook connection or request failed"
+    )
+
+    assert "super-secret-value" not in saved.last_error
+    assert "super-secret-value" not in repr(result)
+    assert "example.com" not in saved.last_error

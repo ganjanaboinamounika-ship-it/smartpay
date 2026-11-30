@@ -11,7 +11,8 @@ aio-pika
 python-jose[cryptography]
 pwdlib[argon2]
 python-multipart
-httpx
+httpx==0.28.1
+httpcore==1.0.9
 pytest
 pytest-asyncio
 email-validator

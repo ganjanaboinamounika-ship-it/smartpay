@@ -4,11 +4,15 @@ import socket
 from urllib.parse import urlsplit
 
 
-def validate_webhook_url(url: str) -> None:
+def validate_webhook_url(
+    url: str,
+) -> list[ipaddress.IPv4Address | ipaddress.IPv6Address]:
     """
-    Validate a webhook destination to reduce SSRF risks.
+    Validate a webhook destination and return its approved IP addresses.
 
     Only public HTTPS destinations on the default port are accepted.
+    The returned addresses must be used for the actual TCP connection
+    to prevent DNS rebinding between validation and delivery.
     """
 
     try:
@@ -47,10 +51,10 @@ def validate_webhook_url(url: str) -> None:
                 type=socket.SOCK_STREAM,
             )
 
-            addresses = [
+            addresses = list({
                 ipaddress.ip_address(result[4][0])
                 for result in results
-            ]
+            })
 
         if not addresses:
             raise ValueError("Webhook hostname did not resolve")
@@ -59,6 +63,8 @@ def validate_webhook_url(url: str) -> None:
             raise ValueError(
                 "Webhook destination must resolve only to public IP addresses"
             )
+
+        return addresses
 
     except ValueError:
         raise

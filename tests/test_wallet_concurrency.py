@@ -20,9 +20,9 @@ from app.models import (
 from app.services.wallet_service import WalletError, top_up_wallet
 
 
-def test_top_up_waits_for_wallet_lock_and_rechecks_status(postgres_engine):
+def test_top_up_waits_for_wallet_lock_and_rechecks_status(postgres_concurrency_engine):
     SessionLocal = sessionmaker(
-        bind=postgres_engine,
+        bind=postgres_concurrency_engine,
         autoflush=False,
         autocommit=False,
     )
@@ -109,7 +109,7 @@ def test_top_up_waits_for_wallet_lock_and_rechecks_status(postgres_engine):
                     blocked = False
 
                     while monotonic() < deadline:
-                        with postgres_engine.connect() as monitor:
+                        with postgres_concurrency_engine.connect() as monitor:
                             blocked = monitor.execute(
                                 text(
                                     """
@@ -143,56 +143,10 @@ def test_top_up_waits_for_wallet_lock_and_rechecks_status(postgres_engine):
         assert result == "REJECTED"
 
     finally:
-        if user_id is not None:
-            with postgres_engine.begin() as connection:
-                transaction_ids = connection.execute(
-                    text(
-                        """
-                        SELECT DISTINCT ledger_transaction_id
-                        FROM ledger_entries
-                        WHERE ledger_account_id = :account_id
-                        """
-                    ),
-                    {"account_id": account_id},
-                ).scalars().all()
-
-                for transaction_id in transaction_ids:
-                    connection.execute(
-                        text(
-                            """
-                            DELETE FROM ledger_entries
-                            WHERE ledger_transaction_id = :transaction_id
-                            """
-                        ),
-                        {"transaction_id": transaction_id},
-                    )
-                    connection.execute(
-                        text(
-                            """
-                            DELETE FROM ledger_transactions
-                            WHERE id = :transaction_id
-                            """
-                        ),
-                        {"transaction_id": transaction_id},
-                    )
-
-                connection.execute(
-                    text(
-                        "DELETE FROM ledger_accounts WHERE id = :account_id"
-                    ),
-                    {"account_id": account_id},
-                )
-                connection.execute(
-                    text("DELETE FROM wallets WHERE id = :wallet_id"),
-                    {"wallet_id": wallet_id},
-                )
-                connection.execute(
-                    text("DELETE FROM users WHERE id = :user_id"),
-                    {"user_id": user_id},
-                )
+        pass
 
 def test_concurrent_wallet_payment_verification_debits_once(
-    postgres_engine,
+    postgres_concurrency_engine,
     monkeypatch,
 ):
     from threading import Lock
@@ -205,7 +159,7 @@ def test_concurrent_wallet_payment_verification_debits_once(
     from app.services.wallet_service import get_wallet_balance
 
     SessionLocal = sessionmaker(
-        bind=postgres_engine,
+        bind=postgres_concurrency_engine,
         autoflush=False,
         autocommit=False,
     )
@@ -369,7 +323,7 @@ def test_concurrent_wallet_payment_verification_debits_once(
                 blocked = False
 
                 while monotonic() < deadline:
-                    with postgres_engine.connect() as monitor:
+                    with postgres_concurrency_engine.connect() as monitor:
                         blocked = monitor.execute(
                             text(
                                 """
@@ -440,55 +394,5 @@ def test_concurrent_wallet_payment_verification_debits_once(
             assert len(payment_debits) == 1
 
     finally:
-        # Remove only records created by this test.
-        if user_id is not None:
-            with postgres_engine.begin() as connection:
-                if payment_id is not None:
-                    connection.execute(
-                        text("DELETE FROM payments WHERE id = :payment_id"),
-                        {"payment_id": payment_id},
-                    )
-
-                transaction_ids = connection.execute(
-                    text(
-                        """
-                        SELECT DISTINCT ledger_transaction_id
-                        FROM ledger_entries
-                        WHERE ledger_account_id = :account_id
-                        """
-                    ),
-                    {"account_id": account_id},
-                ).scalars().all()
-
-                for transaction_id in transaction_ids:
-                    connection.execute(
-                        text(
-                            """
-                            DELETE FROM ledger_entries
-                            WHERE ledger_transaction_id = :transaction_id
-                            """
-                        ),
-                        {"transaction_id": transaction_id},
-                    )
-                    connection.execute(
-                        text(
-                            """
-                            DELETE FROM ledger_transactions
-                            WHERE id = :transaction_id
-                            """
-                        ),
-                        {"transaction_id": transaction_id},
-                    )
-
-                connection.execute(
-                    text("DELETE FROM ledger_accounts WHERE id = :account_id"),
-                    {"account_id": account_id},
-                )
-                connection.execute(
-                    text("DELETE FROM wallets WHERE id = :wallet_id"),
-                    {"wallet_id": wallet_id},
-                )
-                connection.execute(
-                    text("DELETE FROM users WHERE id = :user_id"),
-                    {"user_id": user_id},
-                )
+        # Preserve immutable ledger history in the dedicated test database.
+        pass

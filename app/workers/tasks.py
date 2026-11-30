@@ -1,10 +1,14 @@
 import json
 import logging
 import uuid
+import ssl
+import ipaddress
 
 from datetime import datetime, timedelta, timezone
+from urllib.parse import urlsplit
 
 import httpx
+import httpcore
 
 from sqlalchemy import select, update
 
@@ -23,6 +27,78 @@ from app.services.webhook_url_service import validate_webhook_url
 logger = logging.getLogger(__name__)
 
 WEBHOOK_PROCESSING_LEASE = timedelta(minutes=5)
+MAX_WEBHOOK_RESPONSE_BYTES = 4096
+
+
+class PinnedNetworkBackend(httpcore.SyncBackend):
+    """Connect only to IP addresses already approved by URL validation."""
+
+    def __init__(self, hostname, addresses):
+        self.hostname = hostname.encode("idna").decode("ascii").lower().rstrip(".")
+        self.addresses = tuple(addresses)
+
+        if not self.addresses:
+            raise ValueError("No approved webhook IP addresses")
+
+    def connect_tcp(
+        self,
+        host,
+        port,
+        timeout=None,
+        local_address=None,
+        socket_options=None,
+    ):
+        if isinstance(host, bytes):
+            host = host.decode("ascii")
+
+        requested_host = str(host).lower().rstrip(".")
+
+        if requested_host != self.hostname:
+            raise httpcore.ConnectError("Unexpected webhook connection host")
+
+        last_error = None
+
+        for address in self.addresses:
+            try:
+                return super().connect_tcp(
+                    host=str(address),
+                    port=port,
+                    timeout=timeout,
+                    local_address=local_address,
+                    socket_options=socket_options,
+                )
+            except (httpcore.ConnectError, httpcore.ConnectTimeout) as exc:
+                last_error = exc
+
+        if last_error is not None:
+            raise last_error
+
+        raise httpcore.ConnectError("No approved webhook IP was reachable")
+
+
+class PinnedHTTPTransport(httpx.HTTPTransport):
+    """HTTPX transport that pins TCP connections to validated IPs.
+
+    The request URL remains unchanged, preserving the original hostname
+    for the HTTP Host header, TLS SNI, and certificate verification.
+    """
+
+    def __init__(self, hostname, addresses):
+        super().__init__(
+            verify=True,
+            trust_env=False,
+            retries=0,
+        )
+
+        # Replace the default DNS-resolving pool with a pinned pool.
+        self._pool.close()
+        self._pool = httpcore.ConnectionPool(
+            ssl_context=ssl.create_default_context(),
+            network_backend=PinnedNetworkBackend(hostname, addresses),
+            max_connections=10,
+            max_keepalive_connections=0,
+            retries=0,
+        )
 
 
 def utc_now():
@@ -216,9 +292,15 @@ def deliver_webhook(self, delivery_id: int):
         error_message = None
 
         # Only URL validation, signing, and HTTP operations are caught here.
+        stage = "validation"
         try:
-            validate_webhook_url(endpoint.url)
+            approved_addresses = validate_webhook_url(endpoint.url)
+            hostname = urlsplit(endpoint.url).hostname
 
+            if not hostname or not approved_addresses:
+                raise ValueError("Webhook destination validation failed")
+
+            stage = "signing"
             secret = decrypt_webhook_secret(
                 endpoint.secret_encrypted
             )
@@ -236,6 +318,7 @@ def deliver_webhook(self, delivery_id: int):
 
             headers = {
                 "Content-Type": "application/json",
+                "Accept-Encoding": "identity",
                 "X-SmartPay-Event": delivery.event_type,
                 "X-SmartPay-Event-ID": delivery.event_id,
                 "X-SmartPay-Signature": signature,
@@ -248,26 +331,76 @@ def deliver_webhook(self, delivery_id: int):
                 pool=5.0,
             )
 
+            transport = PinnedHTTPTransport(
+                hostname,
+                approved_addresses,
+            )
+
+            stage = "request"
             with httpx.Client(
+                transport=transport,
                 timeout=timeout,
                 follow_redirects=False,
+                trust_env=False,
             ) as client:
-                response = client.post(
+                with client.stream(
+                    "POST",
                     endpoint.url,
                     content=payload_bytes,
                     headers=headers,
-                )
+                ) as response:
+                    response_status_code = response.status_code
 
-            response_status_code = response.status_code
-            response_body = response.text[:4000]
+                    response_chunks = []
+                    response_size = 0
 
-            if not 200 <= response.status_code < 300:
+                    for chunk in response.iter_raw():
+                        remaining = (
+                            MAX_WEBHOOK_RESPONSE_BYTES - response_size
+                        )
+
+                        if remaining <= 0:
+                            break
+
+                        accepted_chunk = chunk[:remaining]
+                        response_chunks.append(accepted_chunk)
+                        response_size += len(accepted_chunk)
+
+                        if len(chunk) > remaining:
+                            break
+
+            response_body = b"".join(response_chunks).decode(
+                "utf-8",
+                errors="replace",
+            )
+
+            if not 200 <= response_status_code < 300:
                 error_message = (
-                    f"Webhook receiver returned HTTP {response.status_code}"
+                    f"Webhook receiver returned HTTP {response_status_code}"
                 )
 
-        except Exception as exc:
-            error_message = str(exc)[:4000]
+        except httpx.TimeoutException:
+            error_message = "Webhook request timed out"
+
+        except httpx.RequestError:
+            error_message = "Webhook connection or request failed"
+
+        except ValueError:
+            if stage == "validation":
+                error_message = "Webhook URL validation failed"
+            else:
+                error_message = "Webhook delivery configuration is invalid"
+
+        except Exception:
+            error_message = "Webhook delivery failed"
+
+        if error_message is not None:
+            # Never persist raw exception text, URLs, or request secrets.
+            logger.warning(
+                "Webhook delivery %s failed: %s",
+                delivery_id,
+                error_message,
+            )
 
         # Database completion is outside the HTTP exception handler.
         if error_message is None:
