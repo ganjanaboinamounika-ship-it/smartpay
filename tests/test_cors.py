@@ -1,5 +1,7 @@
 ﻿import os
 
+import pytest
+
 from starlette.middleware.cors import CORSMiddleware
 
 from app.core.config import settings
@@ -75,3 +77,21 @@ def test_cors_middleware_uses_environment_specific_origins():
 
     assert cors_middleware.kwargs["allow_origins"] == expected_origins
     assert cors_middleware.kwargs["allow_credentials"] is True
+
+
+@pytest.mark.parametrize(
+    "frontend_origin",
+    [
+        "http://frontend.example.com",
+        "https://",
+        "https://user:password@example.com",
+        "https://frontend.example.com/path",
+        "https://frontend.example.com?token=value",
+        "https://frontend.example.com#fragment",
+        "https://frontend.example.com:invalid",
+        "https://*.example.com",
+    ],
+)
+def test_production_rejects_invalid_frontend_origins(frontend_origin):
+    with pytest.raises(ValueError):
+        build_allowed_origins("production", frontend_origin)

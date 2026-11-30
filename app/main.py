@@ -1,5 +1,6 @@
 import logging
 import os
+from urllib.parse import urlsplit
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
@@ -10,33 +11,22 @@ from app.api.v1.mock_gateway import router as mock_gateway_router
 from app.api.v1.payments import router as payments_router
 from app.api.v1.rbac import router as rbac_router
 from app.api.v1.webhooks import router as webhooks_router
+from app.api.v1.wallets import router as wallets_router
 from app.core.config import settings
 from app.core.database import engine
 from app.core.redis import check_redis_connection
-from app.api.v1.wallets import router as wallets_router
 
 logger = logging.getLogger(__name__)
 
-
-app = FastAPI(
-    title=settings.APP_NAME,
-    version=settings.APP_VERSION,
-    description=(
-        "SMARTPAY is an educational payment processing "
-        "and fraud detection API."
-    ),
-    docs_url="/docs",
-    redoc_url="/redoc",
-)
 
 def build_allowed_origins(
     environment: str,
     frontend_origin: str = "",
 ) -> list[str]:
-    """Build environment-specific CORS origins."""
+    """Build and validate environment-specific CORS origins."""
 
     environment = environment.strip().lower()
-    frontend_origin = frontend_origin.strip().rstrip("/")
+    frontend_origin = frontend_origin.strip()
 
     allowed_origins = []
 
@@ -47,86 +37,143 @@ def build_allowed_origins(
         ])
 
     if frontend_origin:
-        allowed_origins.append(frontend_origin)
+        if environment == "production":
+            try:
+                parsed_origin = urlsplit(frontend_origin)
+                port = parsed_origin.port
+            except ValueError as exc:
+                raise ValueError(
+                    "Production FRONTEND_URL must be a valid HTTPS origin"
+                ) from exc
+
+            if (
+                parsed_origin.scheme != "https"
+                or not parsed_origin.hostname
+                or parsed_origin.username is not None
+                or parsed_origin.password is not None
+                or parsed_origin.path not in {"", "/"}
+                or parsed_origin.query
+                or parsed_origin.fragment
+                or "?" in frontend_origin
+                or "#" in frontend_origin
+                or any(char.isspace() for char in parsed_origin.netloc)
+                or "*" in parsed_origin.hostname
+            ):
+                raise ValueError(
+                    "Production FRONTEND_URL must be an HTTPS origin "
+                    "without credentials, path, query, or fragment"
+                )
+
+            # Accessing port validates its numeric range.
+            _ = port
+
+        allowed_origins.append(frontend_origin.rstrip("/"))
 
     return allowed_origins
 
 
-# Allow local frontend origins only outside production.
-frontend_origin = os.getenv("FRONTEND_URL", "")
+def create_app(
+    environment: str | None = None,
+    frontend_origin: str | None = None,
+) -> FastAPI:
+    """Create a SmartPay application for the selected environment."""
 
-allowed_origins = build_allowed_origins(
-    settings.ENVIRONMENT,
-    frontend_origin,
-)
+    environment = (
+        environment if environment is not None else settings.ENVIRONMENT
+    ).strip().lower()
 
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=allowed_origins,
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
+    frontend_origin = (
+        frontend_origin
+        if frontend_origin is not None
+        else os.getenv("FRONTEND_URL", "")
+    )
 
+    is_production = environment == "production"
+    is_development = environment in {"development", "testing"}
 
-app.include_router(auth_router, prefix="/api/v1")
-app.include_router(rbac_router, prefix="/api/v1")
-app.include_router(payments_router, prefix="/api/v1")
-app.include_router(webhooks_router, prefix="/api/v1")
-app.include_router(wallets_router, prefix="/api/v1")
+    app = FastAPI(
+        title=settings.APP_NAME,
+        version=settings.APP_VERSION,
+        description=(
+            "SMARTPAY is an educational payment processing "
+            "and fraud detection API."
+        ),
+        docs_url=None if is_production else "/docs",
+        redoc_url=None if is_production else "/redoc",
+        openapi_url=None if is_production else "/openapi.json",
+    )
 
+    allowed_origins = build_allowed_origins(
+        environment,
+        frontend_origin,
+    )
 
-# Mock gateway is available only in development and testing.
-if settings.ENVIRONMENT.strip().lower() in {"development", "testing"}:
-    app.include_router(mock_gateway_router)
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=allowed_origins,
+        allow_credentials=True,
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
 
+    app.include_router(auth_router, prefix="/api/v1")
+    app.include_router(rbac_router, prefix="/api/v1")
+    app.include_router(payments_router, prefix="/api/v1")
+    app.include_router(webhooks_router, prefix="/api/v1")
+    app.include_router(wallets_router, prefix="/api/v1")
 
-@app.get("/")
-def root():
-    return {
-        "success": True,
-        "message": "Welcome to SMARTPAY API",
-        "version": settings.APP_VERSION,
-        "environment": settings.ENVIRONMENT,
-    }
+    if is_development:
+        app.include_router(mock_gateway_router)
 
-
-@app.get("/health")
-def health_check():
-    return {
-        "success": True,
-        "status": "healthy",
-    }
-
-
-@app.get("/health/redis")
-def redis_health_check():
-    is_connected = check_redis_connection()
-
-    return {
-        "success": is_connected,
-        "service": "redis",
-        "status": "connected" if is_connected else "disconnected",
-    }
-
-
-@app.get("/health/db")
-def database_health_check():
-    try:
-        with engine.connect() as connection:
-            connection.execute(text("SELECT 1"))
-
+    @app.get("/")
+    def root():
         return {
             "success": True,
-            "service": "postgresql",
-            "status": "connected",
+            "message": "Welcome to SMARTPAY API",
+            "version": settings.APP_VERSION,
         }
 
-    except Exception:
-        logger.exception("PostgreSQL health check failed")
-
+    @app.get("/health")
+    def health_check():
         return {
-            "success": False,
-            "service": "postgresql",
-            "status": "disconnected",
+            "success": True,
+            "status": "healthy",
         }
+
+    if is_development:
+
+        @app.get("/health/redis")
+        def redis_health_check():
+            is_connected = check_redis_connection()
+
+            return {
+                "success": is_connected,
+                "service": "redis",
+                "status": "connected" if is_connected else "disconnected",
+            }
+
+        @app.get("/health/db")
+        def database_health_check():
+            try:
+                with engine.connect() as connection:
+                    connection.execute(text("SELECT 1"))
+
+                return {
+                    "success": True,
+                    "service": "postgresql",
+                    "status": "connected",
+                }
+
+            except Exception:
+                logger.exception("PostgreSQL health check failed")
+
+                return {
+                    "success": False,
+                    "service": "postgresql",
+                    "status": "disconnected",
+                }
+
+    return app
+
+
+app = create_app()
