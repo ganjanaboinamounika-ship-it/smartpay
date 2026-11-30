@@ -1,3 +1,4 @@
+import logging
 import os
 
 from fastapi import FastAPI
@@ -13,6 +14,8 @@ from app.core.config import settings
 from app.core.database import engine
 from app.core.redis import check_redis_connection
 from app.api.v1.wallets import router as wallets_router
+
+logger = logging.getLogger(__name__)
 
 
 app = FastAPI(
@@ -100,6 +103,8 @@ def database_health_check():
         }
 
     except Exception:
+        logger.exception("PostgreSQL health check failed")
+
         return {
             "success": False,
             "service": "postgresql",
