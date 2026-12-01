@@ -7,6 +7,10 @@ from app.core.config import settings
 from app.core.database import Base
 from app.models import User
 
+migration_database_url = (
+    settings.MIGRATION_DATABASE_URL or settings.DATABASE_URL
+)
+
 
 # Alembic Config object
 config = context.config
@@ -20,7 +24,7 @@ if config.config_file_name is not None:
 # Use the database URL from our .env file
 config.set_main_option(
     "sqlalchemy.url",
-    settings.DATABASE_URL.replace("%", "%%"),
+    migration_database_url.replace("%", "%%"),
 )
 
 
@@ -31,7 +35,7 @@ target_metadata = Base.metadata
 def run_migrations_offline() -> None:
     """Run migrations in offline mode."""
 
-    url = settings.DATABASE_URL
+    url = migration_database_url
 
     context.configure(
         url=url,
@@ -49,7 +53,7 @@ def run_migrations_online() -> None:
 
     connectable = engine_from_config(
         {
-            "sqlalchemy.url": settings.DATABASE_URL,
+            "sqlalchemy.url": migration_database_url,
         },
         prefix="sqlalchemy.",
         poolclass=pool.NullPool,

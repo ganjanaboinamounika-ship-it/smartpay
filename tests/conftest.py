@@ -21,16 +21,24 @@ from app.models import (
     WebhookDelivery,
 )
 
+def _get_test_database_url():
+    if not settings.TEST_DATABASE_URL:
+        pytest.fail(
+            "PostgreSQL tests require a dedicated TEST_DATABASE_URL"
+        )
+
+    return make_url(settings.TEST_DATABASE_URL)
+
+
 @pytest.fixture(scope="session")
 def postgres_concurrency_engine(request):
     if not request.config.getoption("--run-postgres"):
         pytest.skip("Use --run-postgres to enable PostgreSQL tests")
 
-    configured_url = make_url(settings.DATABASE_URL)
+    configured_url = _get_test_database_url()
+    allowed_hosts = {"localhost", "127.0.0.1", "::1"}
 
-    if (configured_url.host or "").lower() not in {
-        "localhost", "127.0.0.1", "::1"
-    }:
+    if (configured_url.host or "").lower() not in allowed_hosts:
         pytest.fail("PostgreSQL tests must use a local database host")
 
     if configured_url.port != 5433:
@@ -39,14 +47,33 @@ def postgres_concurrency_engine(request):
     if configured_url.database != "smartpay":
         pytest.fail("Configured database must be smartpay")
 
+    if not settings.MIGRATION_DATABASE_URL:
+        pytest.fail("PostgreSQL tests require MIGRATION_DATABASE_URL")
+
+    migration_url = make_url(settings.MIGRATION_DATABASE_URL)
+
+    if (migration_url.host or "").lower() not in allowed_hosts:
+        pytest.fail("Migration database must use a local database host")
+
+    if migration_url.port != 5433:
+        pytest.fail("Migration database must use port 5433")
+
+    if migration_url.database != "smartpay":
+        pytest.fail("Migration database must be smartpay")
+
     test_engine = create_engine(
         configured_url.set(database="smartpay_concurrency_test"),
         pool_pre_ping=True,
     )
 
+    migration_engine = create_engine(
+        migration_url.set(database="smartpay_concurrency_test"),
+        pool_pre_ping=True,
+    )
+
     try:
-        with test_engine.connect() as connection:
-            database_name = connection.execute(
+        with migration_engine.connect() as connection:
+            migration_database = connection.execute(
                 text("SELECT current_database()")
             ).scalar_one()
 
@@ -54,11 +81,19 @@ def postgres_concurrency_engine(request):
                 text("SELECT version_num FROM alembic_version")
             ).scalar_one()
 
-            if database_name != "smartpay_concurrency_test":
-                pytest.fail("Wrong concurrency test database")
+            if migration_database != "smartpay_concurrency_test":
+                pytest.fail("Wrong migration verification database")
 
             if revision != "cda9c5e573a3":
                 pytest.fail("Concurrency database migration is outdated")
+
+        with test_engine.connect() as connection:
+            database_name = connection.execute(
+                text("SELECT current_database()")
+            ).scalar_one()
+
+            if database_name != "smartpay_concurrency_test":
+                pytest.fail("Wrong concurrency test database")
 
             trigger_names = set(connection.execute(text("""
                 SELECT tgname
@@ -83,6 +118,7 @@ def postgres_concurrency_engine(request):
         yield test_engine
     finally:
         test_engine.dispose()
+        migration_engine.dispose()
 
 @pytest.fixture
 def db_session():
@@ -145,7 +181,7 @@ def postgres_engine(request):
     if not request.config.getoption("--run-postgres"):
         pytest.skip("Use --run-postgres to enable PostgreSQL integration tests")
 
-    configured_url = make_url(settings.DATABASE_URL)
+    configured_url = _get_test_database_url()
 
     # Safety: PostgreSQL tests must use the local Docker database only.
     allowed_hosts = {"localhost", "127.0.0.1", "::1"}

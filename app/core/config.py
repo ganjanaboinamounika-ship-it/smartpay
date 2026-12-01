@@ -12,6 +12,8 @@ class Settings(BaseSettings):
     ENVIRONMENT: str = "development"
 
     DATABASE_URL: str
+    MIGRATION_DATABASE_URL: str | None = None
+    TEST_DATABASE_URL: str | None = None
     REDIS_URL: str
     RABBITMQ_URL: str
 

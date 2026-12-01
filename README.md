@@ -179,11 +179,33 @@ Never commit `.env` or actual secrets to GitHub.
 docker compose up -d
 ```
 
+### PostgreSQL database roles
+
+SmartPay uses separate PostgreSQL roles with different permissions:
+
+- `smartpay_runtime`: API and Celery application operations.
+- `smartpay_migrator`: Alembic database schema migrations.
+- `smartpay_tester`: isolated PostgreSQL integration tests.
+
+Configure `DATABASE_URL`, `MIGRATION_DATABASE_URL`, and
+`TEST_DATABASE_URL` in your local `.env` file using `.env.example`.
+
 ### Run database migrations
 
+Alembic uses `MIGRATION_DATABASE_URL` for schema changes. If it is
+unset, Alembic falls back to `DATABASE_URL`.
+
+Run migrations from the project root:
+
 ```powershell
-alembic upgrade head
+.\venv\Scripts\python.exe -m alembic upgrade head
 ```
+
+For Render deployments, application services should use the
+`smartpay_runtime` connection through `DATABASE_URL`. Do not add
+`MIGRATION_DATABASE_URL` to the API or Celery service environments.
+Run migrations separately as a controlled operator task using the
+`smartpay_migrator` credentials from a trusted environment.
 
 ## 7. Running the Application
 
@@ -218,20 +240,30 @@ http://127.0.0.1:8000/docs
 Run the complete test suite:
 
 ```powershell
-python -m pytest -q
+.\venv\Scripts\python.exe -m pytest -q
 ```
 
-Latest verification:
-
-```text
-44 passed, 1 warning
-```
-
-Database migration verification:
+Run PostgreSQL integration tests against the isolated test database:
 
 ```powershell
-alembic current
-alembic heads
+.\venv\Scripts\python.exe -m pytest .\tests\test_postgres_integration.py -v --run-postgres
+```
+
+The PostgreSQL test configuration uses `TEST_DATABASE_URL` and the
+dedicated `smartpay_tester` role. Keep test credentials separate
+from runtime and migration credentials.
+
+Latest full-suite verification:
+
+```text
+176 passed, 4 skipped, 1 warning
+```
+
+Verify the database migration revision:
+
+```powershell
+.\venv\Scripts\python.exe -m alembic current
+.\venv\Scripts\python.exe -m alembic heads
 ```
 
 Both should display the same migration revision.
@@ -240,7 +272,7 @@ Both should display the same migration revision.
 
 | Verification | Result |
 |---|---|
-| Automated tests | 44 passed |
+| Automated tests | 176 passed, 4 skipped |
 | PostgreSQL | Connected |
 | Redis | Connected |
 | RabbitMQ | Connected |

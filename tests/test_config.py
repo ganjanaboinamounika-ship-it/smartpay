@@ -1,4 +1,4 @@
-﻿from cryptography.fernet import Fernet
+from cryptography.fernet import Fernet
 from pydantic import ValidationError
 import pytest
 
@@ -81,3 +81,45 @@ def test_production_accepts_valid_secrets():
     )
 
     assert settings.ENVIRONMENT == "production"
+
+
+def test_migration_database_url_is_optional():
+    settings = make_settings()
+
+    assert settings.MIGRATION_DATABASE_URL is None
+
+
+def test_migration_database_url_can_be_configured_separately():
+    runtime_url = "postgresql+psycopg://runtime:password@localhost:5432/smartpay"
+    migration_url = "postgresql+psycopg://migrator:password@localhost:5432/smartpay"
+
+    settings = make_settings(
+        DATABASE_URL=runtime_url,
+        MIGRATION_DATABASE_URL=migration_url,
+    )
+
+    assert settings.DATABASE_URL == runtime_url
+    assert settings.MIGRATION_DATABASE_URL == migration_url
+
+
+def test_test_database_url_is_optional():
+    settings = make_settings()
+
+    assert settings.TEST_DATABASE_URL is None
+
+
+def test_test_database_url_can_be_configured_separately():
+    runtime_url = (
+        "postgresql+psycopg://runtime:password@localhost:5433/smartpay"
+    )
+    test_url = (
+        "postgresql+psycopg://tester:password@localhost:5433/smartpay"
+    )
+
+    settings = make_settings(
+        DATABASE_URL=runtime_url,
+        TEST_DATABASE_URL=test_url,
+    )
+
+    assert settings.DATABASE_URL == runtime_url
+    assert settings.TEST_DATABASE_URL == test_url
