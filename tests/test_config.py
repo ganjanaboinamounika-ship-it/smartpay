@@ -83,6 +83,26 @@ def test_production_accepts_valid_secrets():
     assert settings.ENVIRONMENT == "production"
 
 
+@pytest.mark.parametrize("environment", ["development", "testing"])
+def test_non_production_requires_rabbitmq_url(environment):
+    with pytest.raises(ValidationError):
+        make_settings(
+            ENVIRONMENT=environment,
+            RABBITMQ_URL=None,
+        )
+
+def test_production_allows_missing_rabbitmq_url():
+    settings = make_settings(
+        ENVIRONMENT="production",
+        RABBITMQ_URL=None,
+        JWT_SECRET="j" * 40,
+        WEBHOOK_SECRET="w" * 40,
+        WEBHOOK_ENCRYPTION_KEY=Fernet.generate_key().decode(),
+    )
+
+    assert settings.RABBITMQ_URL is None
+
+
 def test_migration_database_url_is_optional():
     settings = make_settings()
 

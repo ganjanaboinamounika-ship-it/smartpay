@@ -76,6 +76,7 @@ def verify_payment(
     db: Session,
     payment: Payment,
     forced_gateway_status: str | None = None,
+    webhook_dispatcher=None,
 ) -> Payment:
     """
     Verify a payment with fraud detection.
@@ -174,6 +175,7 @@ def verify_payment(
     db.commit()
     db.refresh(payment)
 
-    dispatch_webhook_deliveries(deliveries)
+    dispatcher = webhook_dispatcher or dispatch_webhook_deliveries
+    dispatcher(deliveries)
 
     return payment

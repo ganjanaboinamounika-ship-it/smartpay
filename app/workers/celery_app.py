@@ -7,7 +7,8 @@ from app.core.config import settings
 
 celery_app = Celery(
     "smartpay",
-    broker=settings.RABBITMQ_URL,
+    # Production demo runs without a RabbitMQ worker.
+    broker=settings.RABBITMQ_URL or "memory://",
     backend=settings.REDIS_URL,
     include=["app.workers.tasks"],
 )

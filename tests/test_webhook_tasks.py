@@ -394,3 +394,29 @@ def test_webhook_request_exception_is_sanitized(
     assert "super-secret-value" not in saved.last_error
     assert "super-secret-value" not in repr(result)
     assert "example.com" not in saved.last_error
+
+def test_local_recovery_processes_only_configured_limit(
+    db_session, monkeypatch
+):
+    configure_worker_database(monkeypatch, db_session)
+
+    first = create_test_delivery(db_session, attempts=0)
+    second = create_test_delivery(db_session, attempts=1)
+
+    executed = []
+
+    monkeypatch.setattr(
+        webhook_tasks.deliver_webhook,
+        "run",
+        lambda delivery_id: executed.append(delivery_id),
+    )
+
+    result = webhook_tasks.recover_pending_webhooks_locally(
+        max_deliveries=1
+    )
+
+    assert result["status"] == "SUCCESS"
+    assert result["found"] == 1
+    assert result["processed"] == 1
+    assert executed == [first.id]
+    assert second.id not in executed

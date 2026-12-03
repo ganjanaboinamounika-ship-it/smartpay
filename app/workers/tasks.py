@@ -487,11 +487,11 @@ def deliver_webhook(self, delivery_id: int):
         db.close()
 
 
-@celery_app.task(name="smartpay.recover_pending_webhooks")
-def recover_pending_webhooks():
-    """
-    Recover expired processing leases and submit due pending deliveries.
-    """
+
+def _recover_pending_webhook_delivery_ids(limit: int):
+    """Recover expired leases and return IDs of due deliveries."""
+    if limit < 1:
+        raise ValueError("Recovery limit must be positive")
 
     db = SessionLocal()
 
@@ -499,8 +499,6 @@ def recover_pending_webhooks():
         now = utc_now()
         lease_cutoff = now - WEBHOOK_PROCESSING_LEASE
 
-        # Older PROCESSING rows may have NULL processing_started_at.
-        # Treat them as expired so they cannot remain stuck forever.
         expired_lease = (
             WebhookDelivery.status == "PROCESSING",
             (
@@ -512,7 +510,6 @@ def recover_pending_webhooks():
             ),
         )
 
-        # Exhausted deliveries must not be retried again.
         exhausted = db.execute(
             update(WebhookDelivery)
             .where(
@@ -528,10 +525,8 @@ def recover_pending_webhooks():
             )
             .execution_options(synchronize_session=False)
         )
-
         exhausted_count = exhausted.rowcount
 
-        # Requeue expired deliveries that still have attempts remaining.
         reclaimed = db.execute(
             update(WebhookDelivery)
             .where(
@@ -547,14 +542,12 @@ def recover_pending_webhooks():
             )
             .execution_options(synchronize_session=False)
         )
-
         reclaimed_count = reclaimed.rowcount
 
-        # Commit lease recovery before submitting Celery tasks.
         db.commit()
 
-        deliveries = db.scalars(
-            select(WebhookDelivery)
+        delivery_ids = db.scalars(
+            select(WebhookDelivery.id)
             .where(
                 WebhookDelivery.status == "PENDING",
                 (
@@ -563,33 +556,10 @@ def recover_pending_webhooks():
                 ),
             )
             .order_by(WebhookDelivery.id)
-            .limit(100)
+            .limit(limit)
         ).all()
 
-        delivery_ids = [
-            delivery.id for delivery in deliveries
-        ]
-
-        submitted = 0
-
-        for delivery_id in delivery_ids:
-            try:
-                deliver_webhook.delay(delivery_id)
-                submitted += 1
-
-            except Exception:
-                logger.exception(
-                    "Could not recover webhook delivery %s",
-                    delivery_id,
-                )
-
-        return {
-            "status": "SUCCESS",
-            "expired_reclaimed": reclaimed_count,
-            "expired_failed": exhausted_count,
-            "found": len(delivery_ids),
-            "submitted": submitted,
-        }
+        return reclaimed_count, exhausted_count, list(delivery_ids)
 
     except Exception:
         db.rollback()
@@ -597,3 +567,58 @@ def recover_pending_webhooks():
 
     finally:
         db.close()
+
+
+def recover_pending_webhooks_locally(max_deliveries: int = 1):
+    """Process a small number of due deliveries without a Celery broker."""
+    reclaimed, exhausted, delivery_ids = (
+        _recover_pending_webhook_delivery_ids(max_deliveries)
+    )
+
+    processed = 0
+
+    for delivery_id in delivery_ids:
+        try:
+            deliver_webhook.run(delivery_id)
+            processed += 1
+        except Exception:
+            logger.exception(
+                "Local recovery failed for webhook delivery %s",
+                delivery_id,
+            )
+
+    return {
+        "status": "SUCCESS",
+        "expired_reclaimed": reclaimed,
+        "expired_failed": exhausted,
+        "found": len(delivery_ids),
+        "processed": processed,
+    }
+
+
+@celery_app.task(name="smartpay.recover_pending_webhooks")
+def recover_pending_webhooks():
+    """Recover expired leases and submit due deliveries to Celery."""
+    reclaimed, exhausted, delivery_ids = (
+        _recover_pending_webhook_delivery_ids(100)
+    )
+
+    submitted = 0
+
+    for delivery_id in delivery_ids:
+        try:
+            deliver_webhook.delay(delivery_id)
+            submitted += 1
+        except Exception:
+            logger.exception(
+                "Could not recover webhook delivery %s",
+                delivery_id,
+            )
+
+    return {
+        "status": "SUCCESS",
+        "expired_reclaimed": reclaimed,
+        "expired_failed": exhausted,
+        "found": len(delivery_ids),
+        "submitted": submitted,
+    }

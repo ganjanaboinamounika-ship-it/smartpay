@@ -1,3 +1,4 @@
+import pytest
 import app.api.v1.webhooks as webhook_api
 
 from app.models import WebhookDelivery
@@ -323,3 +324,39 @@ def test_retry_inactive_endpoint_returns_conflict(
     )
 
     assert response.status_code == 409
+
+def test_production_retry_uses_local_background_delivery(
+    client, db_session, monkeypatch
+):
+    token, endpoint_id, delivery = setup_webhook_delivery(
+        client, db_session, monkeypatch
+    )
+
+    executed = []
+
+    monkeypatch.setattr(
+        webhook_api.settings,
+        "ENVIRONMENT",
+        "production",
+    )
+    monkeypatch.setattr(
+        webhook_api.deliver_webhook,
+        "run",
+        lambda delivery_id: executed.append(delivery_id),
+    )
+    monkeypatch.setattr(
+        webhook_api.deliver_webhook,
+        "delay",
+        lambda delivery_id: pytest.fail(
+            "Production retry must not use Celery."
+        ),
+    )
+
+    response = client.post(
+        f"/api/v1/webhooks/deliveries/{delivery.id}/retry",
+        headers={"Authorization": f"Bearer {token}"},
+    )
+
+    assert response.status_code == 200
+    assert response.json()["status"] == "PENDING"
+    assert executed == [delivery.id]

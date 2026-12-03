@@ -15,7 +15,7 @@ class Settings(BaseSettings):
     MIGRATION_DATABASE_URL: str | None = None
     TEST_DATABASE_URL: str | None = None
     REDIS_URL: str
-    RABBITMQ_URL: str
+    RABBITMQ_URL: str | None = None
 
     JWT_SECRET: str
     JWT_ALGORITHM: Literal["HS256"] = "HS256"
@@ -38,6 +38,12 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def validate_production_secrets(self):
+        if self.ENVIRONMENT in {"development", "testing"}:
+            if not self.RABBITMQ_URL or not self.RABBITMQ_URL.strip():
+                raise ValueError(
+                    "RABBITMQ_URL is required outside production"
+                )
+
         if self.ENVIRONMENT == "production":
             if len(self.JWT_SECRET) < 32:
                 raise ValueError("Production JWT_SECRET must be at least 32 characters")

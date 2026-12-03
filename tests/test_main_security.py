@@ -71,3 +71,55 @@ def test_development_registers_detailed_health_routes():
 
     assert "/health/redis" in get_route_paths(app)
     assert "/health/db" in get_route_paths(app)
+
+def test_production_middleware_preserves_background_task_order(
+    monkeypatch,
+):
+    import app.main as main_module
+    from starlette.background import BackgroundTask
+    from starlette.responses import JSONResponse
+
+    events = []
+
+    monkeypatch.setattr(
+        main_module,
+        "recover_pending_webhooks_locally",
+        lambda max_deliveries: events.append("recovery"),
+    )
+
+    app = create_app("production", "https://frontend.example.com")
+
+    @app.get("/api/v1/test-background-order")
+    def test_background_order():
+        return JSONResponse(
+            {"success": True},
+            background=BackgroundTask(events.append, "route"),
+        )
+
+    response = TestClient(app).get(
+        "/api/v1/test-background-order"
+    )
+
+    assert response.status_code == 200
+    assert events == ["route", "recovery"]
+
+
+def test_production_middleware_skips_root_and_health(
+    monkeypatch,
+):
+    import app.main as main_module
+
+    recovery_calls = []
+
+    monkeypatch.setattr(
+        main_module,
+        "recover_pending_webhooks_locally",
+        lambda max_deliveries: recovery_calls.append(max_deliveries),
+    )
+
+    app = create_app("production", "https://frontend.example.com")
+    client = TestClient(app)
+
+    assert client.get("/").status_code == 200
+    assert client.get("/health").status_code == 200
+    assert recovery_calls == []

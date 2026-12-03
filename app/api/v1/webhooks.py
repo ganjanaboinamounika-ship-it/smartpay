@@ -2,13 +2,14 @@ import logging
 
 from datetime import datetime, timezone
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import (APIRouter, BackgroundTasks, Depends, HTTPException, Query, status)
 from sqlalchemy import func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.api.dependencies import get_current_user
 from app.core.database import get_db
+from app.core.config import settings
 from app.models import User, WebhookEndpoint, WebhookDelivery
 from app.schemas.webhook import (
     WebhookEndpointCreate,
@@ -214,6 +215,7 @@ def get_webhook_delivery(
 @router.post("/deliveries/{delivery_id}/retry")
 def retry_webhook_delivery(
     delivery_id: int,
+    background_tasks: BackgroundTasks,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
@@ -287,23 +289,22 @@ def retry_webhook_delivery(
     db.commit()
 
     # Submit only after the database transaction succeeds.
-    try:
-        deliver_webhook.delay(delivery_id)
-
-        message = "Manual retry submitted successfully"
-
-    except Exception:
-        logger.exception(
-            "Could not immediately queue manual webhook retry %s",
-            delivery_id,
-        )
-
-        # The delivery remains PENDING. The existing recovery task
-        # can pick it up when its retry time arrives.
-        message = (
-            "Retry saved as PENDING. Background recovery "
-            "will attempt to queue it."
-        )
+    if settings.ENVIRONMENT.strip().lower() == "production":
+        background_tasks.add_task(deliver_webhook.run, delivery_id)
+        message = "Manual retry scheduled for local background delivery"
+    else:
+        try:
+            deliver_webhook.delay(delivery_id)
+            message = "Manual retry submitted successfully"
+        except Exception:
+            logger.exception(
+                "Could not immediately queue manual webhook retry %s",
+                delivery_id,
+            )
+            message = (
+                "Retry saved as PENDING. Background recovery "
+                "will attempt to queue it."
+            )
 
     return {
         "success": True,

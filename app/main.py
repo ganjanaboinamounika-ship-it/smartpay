@@ -3,6 +3,7 @@ import os
 from urllib.parse import urlsplit
 
 from fastapi import FastAPI
+from starlette.concurrency import run_in_threadpool
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy import text
 
@@ -15,8 +16,35 @@ from app.api.v1.wallets import router as wallets_router
 from app.core.config import settings
 from app.core.database import engine
 from app.core.redis import check_redis_connection
+from app.workers.tasks import recover_pending_webhooks_locally
 
 logger = logging.getLogger(__name__)
+
+class ProductionWebhookRecoveryMiddleware:
+    """Run limited webhook recovery after an API response and its background tasks."""
+
+    def __init__(self, app, enabled: bool):
+        self.app = app
+        self.enabled = enabled
+
+    async def __call__(self, scope, receive, send):
+        await self.app(scope, receive, send)
+
+        if (
+            self.enabled
+            and scope["type"] == "http"
+            and scope.get("path", "").startswith("/api/v1/")
+        ):
+            try:
+                await run_in_threadpool(
+                    recover_pending_webhooks_locally,
+                    max_deliveries=1,
+                )
+            except Exception:
+                logger.exception(
+                    "Local webhook recovery failed after API request"
+                )
+
 
 
 def build_allowed_origins(
@@ -115,6 +143,12 @@ def create_app(
         allow_methods=["*"],
         allow_headers=["*"],
     )
+
+    app.add_middleware(
+        ProductionWebhookRecoveryMiddleware,
+        enabled=is_production,
+    )
+
 
     app.include_router(auth_router, prefix="/api/v1")
     app.include_router(rbac_router, prefix="/api/v1")

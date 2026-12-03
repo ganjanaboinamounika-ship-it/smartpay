@@ -1,13 +1,14 @@
 
 import re
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Response, status
+from fastapi import (APIRouter, BackgroundTasks, Depends, Header, HTTPException, Response, status)
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.api.dependencies import get_current_user
 from app.core.database import get_db
+from app.core.config import settings
 from app.models import IdempotencyRecord, Payment, User
 from app.schemas.payment import (
     PaymentCreate,
@@ -16,6 +17,7 @@ from app.schemas.payment import (
 )
 from app.services.payment_service import create_payment
 from app.services.payment_verification_service import verify_payment
+from app.workers.tasks import deliver_webhook
 from app.services.idempotency_service import generate_request_fingerprint
 
 
@@ -160,6 +162,7 @@ def create_payment_endpoint(
 )
 def verify_payment_endpoint(
     verify_data: PaymentVerifyRequest,
+    background_tasks: BackgroundTasks,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
@@ -182,10 +185,25 @@ def verify_payment_endpoint(
     if payment.status == "FAILED":
         return payment
 
+    if settings.ENVIRONMENT.strip().lower() == "production":
+        def schedule_webhook_deliveries(deliveries):
+            for delivery in deliveries:
+                background_tasks.add_task(
+                    deliver_webhook.run,
+                    delivery.id,
+                )
+
+        return verify_payment(
+            db=db,
+            payment=payment,
+            forced_gateway_status=verify_data.gateway_status,
+            webhook_dispatcher=schedule_webhook_deliveries,
+        )
+
     return verify_payment(
-       db=db,
-       payment=payment,
-       forced_gateway_status=verify_data.gateway_status,
+        db=db,
+        payment=payment,
+        forced_gateway_status=verify_data.gateway_status,
     )
 
 

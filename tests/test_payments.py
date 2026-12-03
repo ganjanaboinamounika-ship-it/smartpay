@@ -601,3 +601,56 @@ def test_wallet_payment_rolls_back_on_unexpected_ledger_error(
     ]
 
     assert payment_entries == []
+
+def test_production_payment_verification_uses_local_dispatcher(
+    client, monkeypatch
+):
+    import app.api.v1.payments as payments_api
+
+    token = register_and_login(client, "production-payment@example.com")
+    payment_response = create_test_payment(client, token)
+
+    assert payment_response.status_code == 201
+
+    executed = []
+
+    def fake_verify_payment(**kwargs):
+        kwargs["webhook_dispatcher"]([
+            SimpleNamespace(id=98765)
+        ])
+        return kwargs["payment"]
+
+    monkeypatch.setattr(
+        payments_api.settings,
+        "ENVIRONMENT",
+        "production",
+    )
+    monkeypatch.setattr(
+        payments_api,
+        "verify_payment",
+        fake_verify_payment,
+    )
+    monkeypatch.setattr(
+        payments_api.deliver_webhook,
+        "run",
+        lambda delivery_id: executed.append(delivery_id),
+    )
+    monkeypatch.setattr(
+        payments_api.deliver_webhook,
+        "delay",
+        lambda delivery_id: pytest.fail(
+            "Production verification must not use Celery."
+        ),
+    )
+
+    response = client.post(
+        "/api/v1/payments/verify",
+        headers={"Authorization": f"Bearer {token}"},
+        json={
+            "payment_id": payment_response.json()["id"],
+            "gateway_status": "SUCCESS",
+        },
+    )
+
+    assert response.status_code == 200
+    assert executed == [98765]
