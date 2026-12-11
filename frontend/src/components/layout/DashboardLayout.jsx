@@ -128,7 +128,7 @@ function DashboardLayout({ children }) {
             SmartPay Dashboard
           </span>
 
-          <span className="text-xs text-indigo-300">Development</span>
+          <span className="text-xs text-indigo-300">{import.meta.env.MODE === "production" ? "Production" : import.meta.env.MODE === "development" ? "Development" : import.meta.env.MODE}</span>
         </header>
 
         <main className="p-5 sm:p-8">{children}</main>

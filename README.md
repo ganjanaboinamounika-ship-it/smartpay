@@ -301,7 +301,96 @@ Both should display the same migration revision.
 - Delivery attempts: 1
 - Maximum attempts: 5
 
-## 10. Security Considerations
+## 10. Webhook Integration Guide
+
+### Supported Events
+
+SmartPay currently supports these webhook events:
+
+| Event | Description |
+|---|---|
+| `payment.success` | Payment verification completed successfully. |
+| `payment.failed` | Payment verification resulted in failure. |
+
+### Webhook Request Headers
+
+SmartPay sends webhook notifications using HTTP POST with JSON payloads.
+
+| Header | Description |
+|---|---|
+| `Content-Type` | `application/json` |
+| `X-SmartPay-Event` | Event type, such as `payment.success`. |
+| `X-SmartPay-Event-ID` | Unique identifier for the event. |
+| `X-SmartPay-Signature` | HMAC-SHA256 signature of the exact request body. |
+
+### Signature Verification
+
+Each webhook endpoint receives a unique signing secret during registration.
+
+SmartPay signs the exact JSON request-body bytes using HMAC-SHA256.
+
+The signature format is:
+
+`sha256=<hexadecimal_digest>`
+
+The receiving application should:
+
+1. Read the raw HTTP request body without modifying or re-serializing it.
+2. Calculate the HMAC-SHA256 digest using the endpoint's signing secret.
+3. Compare the calculated signature with `X-SmartPay-Signature` using a constant-time comparison.
+4. Reject requests with missing or invalid signatures.
+
+Never expose or log webhook signing secrets.
+
+### Duplicate Event Handling
+
+Webhook delivery uses retries and automatic recovery. Therefore, the same event may reach a receiver more than once.
+
+Receivers should:
+
+1. Read the unique event ID from `X-SmartPay-Event-ID` or the payload's `id`.
+2. Store processed event IDs in persistent storage.
+3. Process an event only if its ID has not already been processed.
+4. Return a successful HTTP response for an already-processed event.
+
+This provides receiver-side idempotency and prevents duplicate business operations.
+
+### Delivery and Retry Behavior
+
+- SmartPay considers any HTTP `2xx` response successful.
+- Failed delivery attempts are retried automatically.
+- Each delivery has a maximum of 5 automatic attempts by default.
+- Retry delays use exponential backoff, starting at 30 seconds and capped at 300 seconds.
+- Expired worker processing leases are recovered automatically.
+- Failed deliveries can also be retried manually through the API, subject to retry limits.
+
+A successful HTTP response acknowledges receipt; it does not guarantee that the receiver completed its own downstream business processing.
+
+### Example Event Payload
+
+```json
+{
+  "id": "evt_example",
+  "type": "payment.success",
+  "created_at": "2026-12-11T10:00:00Z",
+  "data": {
+    "payment": {
+      "id": 45,
+      "transaction_id": "txn_example",
+      "amount": "100.00",
+      "currency": "INR",
+      "payment_method": "UPI",
+      "status": "SUCCESS",
+      "gateway_transaction_id": null,
+      "fraud_score": 0,
+      "risk_level": "LOW"
+    }
+  }
+}
+```
+
+The example values are illustrative. Actual event payload values depend on the payment.
+## 11. Security Considerations
 
 - JWT-based authentication
 - Argon2 password hashing
@@ -314,7 +403,7 @@ Both should display the same migration revision.
 
 **Important:** SmartPay is an educational payment simulation. It is not a real payment processor and is not certified for PCI DSS compliance. Production use would require additional security audits, gateway integration, and operational controls.
 
-## 11. Project Status
+## 12. Project Status
 
 **Core backend implementation and initial verification completed.**
 
@@ -329,6 +418,6 @@ Both should display the same migration revision.
 - Automated testing – 44 tests passed
 - Deployment preparation – Pending
 
-## 12. License
+## 13. License
 
 This project is developed for educational and academic purposes.

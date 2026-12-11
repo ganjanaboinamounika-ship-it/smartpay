@@ -23,6 +23,13 @@ from app.services.webhook_security_service import (
     generate_webhook_secret,
 )
 from app.services.webhook_url_service import validate_webhook_url
+from app.services.webhook_rate_limit_service import (
+    MAX_ACTIVE_WEBHOOK_ENDPOINTS,
+    MAX_WEBHOOK_DELIVERY_ATTEMPTS,
+    WebhookRateLimitUnavailable,
+    check_and_record_webhook_registration,
+    check_and_record_webhook_retry,
+)
 from app.workers.tasks import deliver_webhook
 
 
@@ -44,6 +51,49 @@ def register_webhook(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
+    # Apply a per-user registration rate limit.
+    try:
+        allowed = check_and_record_webhook_registration(current_user.id)
+    except WebhookRateLimitUnavailable as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Webhook registration rate-limit service is unavailable",
+        ) from exc
+
+    if not allowed:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Too many webhook registration attempts. Try again later.",
+        )
+
+    # Serialize registrations for this user so concurrent requests cannot
+    # exceed the active endpoint limit on PostgreSQL.
+    locked_user = db.scalar(
+        select(User)
+        .where(User.id == current_user.id)
+        .with_for_update()
+    )
+    if locked_user is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="User not found",
+        )
+
+    active_endpoint_count = db.scalar(
+        select(func.count())
+        .select_from(WebhookEndpoint)
+        .where(
+            WebhookEndpoint.user_id == current_user.id,
+            WebhookEndpoint.is_active.is_(True),
+        )
+    ) or 0
+
+    if active_endpoint_count >= MAX_ACTIVE_WEBHOOK_ENDPOINTS:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Maximum of 10 active webhook endpoints reached",
+        )
+
     # Validate the destination URL.
     try:
         validate_webhook_url(webhook_data.url)
@@ -251,6 +301,27 @@ def retry_webhook_delivery(
             detail="Activate the webhook endpoint before retrying",
         )
 
+    if delivery.max_attempts >= MAX_WEBHOOK_DELIVERY_ATTEMPTS:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Maximum webhook delivery attempts reached",
+        )
+
+    # Apply a per-user manual retry rate limit.
+    try:
+        allowed = check_and_record_webhook_retry(current_user.id)
+    except WebhookRateLimitUnavailable as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Webhook retry rate-limit service is unavailable",
+        ) from exc
+
+    if not allowed:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Too many manual webhook retries. Try again later.",
+        )
+
     # Atomically grant exactly one additional attempt.
     # The attempt history is preserved; it is not reset to zero.
     active_owned_endpoint_ids = select(WebhookEndpoint.id).where(
@@ -264,6 +335,7 @@ def retry_webhook_delivery(
         .where(
             WebhookDelivery.id == delivery_id,
             WebhookDelivery.status == "FAILED",
+            WebhookDelivery.max_attempts < MAX_WEBHOOK_DELIVERY_ATTEMPTS,
             WebhookDelivery.endpoint_id.in_(
                 active_owned_endpoint_ids
             ),

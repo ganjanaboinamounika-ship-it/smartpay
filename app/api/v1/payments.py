@@ -1,6 +1,8 @@
 
 import re
 
+import redis
+
 from fastapi import (APIRouter, BackgroundTasks, Depends, Header, HTTPException, Response, status)
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
@@ -9,7 +11,7 @@ from sqlalchemy.orm import Session
 from app.api.dependencies import get_current_user
 from app.core.database import get_db
 from app.core.config import settings
-from app.models import IdempotencyRecord, Payment, User
+from app.models import IdempotencyRecord, Payment, PaymentMethod, User
 from app.schemas.payment import (
     PaymentCreate,
     PaymentResponse,
@@ -185,7 +187,18 @@ def verify_payment_endpoint(
     if payment.status == "FAILED":
         return payment
 
+    webhook_dispatcher = None
+
     if settings.ENVIRONMENT.strip().lower() == "production":
+        if payment.payment_method != PaymentMethod.WALLET.value:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail=(
+                    "Real payment gateway integration is not configured. "
+                    "Mock payment verification is disabled in production."
+                ),
+            )
+
         def schedule_webhook_deliveries(deliveries):
             for delivery in deliveries:
                 background_tasks.add_task(
@@ -193,18 +206,24 @@ def verify_payment_endpoint(
                     delivery.id,
                 )
 
+        webhook_dispatcher = schedule_webhook_deliveries
+
+    try:
         return verify_payment(
             db=db,
             payment=payment,
             forced_gateway_status=verify_data.gateway_status,
-            webhook_dispatcher=schedule_webhook_deliveries,
+            webhook_dispatcher=webhook_dispatcher,
         )
-
-    return verify_payment(
-        db=db,
-        payment=payment,
-        forced_gateway_status=verify_data.gateway_status,
-    )
+    except redis.RedisError as exc:
+        db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=(
+                "Fraud detection is temporarily unavailable. "
+                "Please retry payment verification."
+            ),
+        ) from exc
 
 
 @router.get(

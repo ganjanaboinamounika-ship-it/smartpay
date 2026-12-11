@@ -6,6 +6,9 @@ from app.models import (
     UserRole,
     Wallet,
 )
+from app.api.dependencies import get_current_user
+from app.core.jwt import create_access_token
+
 from sqlalchemy import select
 def test_register_user(client, db_session):
     response = client.post(
@@ -147,5 +150,154 @@ def test_get_current_user(client):
 
 def test_get_current_user_without_token(client):
     response = client.get("/api/v1/auth/me")
+
+    assert response.status_code == 401
+
+def create_user_token(db_session, email, role):
+    user = User(
+        email=email,
+        password_hash=hash_password("Password123"),
+        role=role,
+        is_active=True,
+    )
+    db_session.add(user)
+    db_session.commit()
+    db_session.refresh(user)
+
+    return create_access_token(
+        user_id=user.id,
+        role=user.role.value,
+    )
+
+
+def test_customer_can_access_customer_route(client):
+    # Use the existing registration flow to create a customer.
+    client.post(
+        "/api/v1/auth/register",
+        json={
+            "email": "rbac_customer@example.com",
+            "password": "Password123",
+        },
+    )
+    login = client.post(
+        "/api/v1/auth/login",
+        json={
+            "email": "rbac_customer@example.com",
+            "password": "Password123",
+        },
+    )
+    token = login.json()["access_token"]
+
+    response = client.get(
+        "/api/v1/rbac/customer-test",
+        headers={"Authorization": f"Bearer {token}"},
+    )
+
+    assert response.status_code == 200
+    assert response.json()["role"] == "CUSTOMER"
+
+
+def test_customer_cannot_access_admin_route(client):
+    client.post(
+        "/api/v1/auth/register",
+        json={
+            "email": "rbac_customer_admin@example.com",
+            "password": "Password123",
+        },
+    )
+    login = client.post(
+        "/api/v1/auth/login",
+        json={
+            "email": "rbac_customer_admin@example.com",
+            "password": "Password123",
+        },
+    )
+    token = login.json()["access_token"]
+
+    response = client.get(
+        "/api/v1/rbac/admin-test",
+        headers={"Authorization": f"Bearer {token}"},
+    )
+
+    assert response.status_code == 403
+
+
+def test_customer_cannot_access_fraud_analyst_route(client):
+    client.post(
+        "/api/v1/auth/register",
+        json={
+            "email": "rbac_customer_fraud@example.com",
+            "password": "Password123",
+        },
+    )
+    login = client.post(
+        "/api/v1/auth/login",
+        json={
+            "email": "rbac_customer_fraud@example.com",
+            "password": "Password123",
+        },
+    )
+    token = login.json()["access_token"]
+
+    response = client.get(
+        "/api/v1/rbac/fraud-analyst-test",
+        headers={"Authorization": f"Bearer {token}"},
+    )
+
+    assert response.status_code == 403
+
+
+def test_admin_can_access_admin_route(client, db_session):
+    token = create_user_token(
+        db_session,
+        "rbac_admin@example.com",
+        UserRole.ADMIN,
+    )
+
+    response = client.get(
+        "/api/v1/rbac/admin-test",
+        headers={"Authorization": f"Bearer {token}"},
+    )
+
+    assert response.status_code == 200
+    assert response.json()["role"] == "ADMIN"
+
+
+def test_admin_cannot_access_customer_route(client, db_session):
+    token = create_user_token(
+        db_session,
+        "rbac_admin_customer@example.com",
+        UserRole.ADMIN,
+    )
+
+    response = client.get(
+        "/api/v1/rbac/customer-test",
+        headers={"Authorization": f"Bearer {token}"},
+    )
+
+    assert response.status_code == 403
+
+
+def test_fraud_analyst_can_access_fraud_analyst_route(
+    client,
+    db_session,
+):
+    token = create_user_token(
+        db_session,
+        "rbac_analyst@example.com",
+        UserRole.FRAUD_ANALYST,
+    )
+
+    response = client.get(
+        "/api/v1/rbac/fraud-analyst-test",
+        headers={"Authorization": f"Bearer {token}"},
+    )
+
+    assert response.status_code == 200
+    assert response.json()["role"] == "FRAUD_ANALYST"
+
+
+def test_rbac_route_rejects_missing_token(client):
+    response = client.get("/api/v1/rbac/admin-test")
 
     assert response.status_code == 401

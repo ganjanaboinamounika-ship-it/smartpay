@@ -239,3 +239,34 @@ def postgres_db_session(postgres_engine):
         db.close()
         outer_transaction.rollback()
         connection.close()
+
+@pytest.fixture(autouse=True)
+def isolate_auth_rate_limits(monkeypatch):
+    """Keep ordinary tests independent of shared Redis rate-limit counters."""
+    from app.api.v1 import auth, webhooks
+
+    monkeypatch.setattr(
+        auth,
+        "check_and_record_registration_attempt",
+        lambda client_ip: True,
+    )
+    monkeypatch.setattr(
+        auth,
+        "check_and_record_login_attempt",
+        lambda email: True,
+    )
+    monkeypatch.setattr(
+        auth,
+        "reset_login_attempts",
+        lambda email: None,
+    )
+    monkeypatch.setattr(
+        webhooks,
+        "check_and_record_webhook_registration",
+        lambda user_id: True,
+    )
+    monkeypatch.setattr(
+        webhooks,
+        "check_and_record_webhook_retry",
+        lambda user_id: True,
+    )

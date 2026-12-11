@@ -3,6 +3,7 @@ import { useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import { Eye, EyeOff, ShieldCheck, CreditCard } from 'lucide-react'
 import { useAuth } from '../../context/AuthContext'
+import { getApiErrorMessage } from '../../services/api'
 
 function Login() {
   const navigate = useNavigate()
@@ -29,8 +30,10 @@ function Login() {
       navigate('/dashboard')
     } catch (err) {
       setError(
-        err.response?.data?.detail ||
-        'Login failed. Please check your credentials and try again.',
+        getApiErrorMessage(
+          err,
+          'Login failed. Please check your credentials and try again.',
+        ),
       )
     } finally {
       setLoading(false)
@@ -166,7 +169,7 @@ function Login() {
           </p>
 
           <p className="mt-8 text-center text-xs text-slate-500">
-            SMARTPAY · Development Environment
+            SMARTPAY · {import.meta.env.MODE === "production" ? "Production" : import.meta.env.MODE === "development" ? "Development" : import.meta.env.MODE} Environment
           </p>
         </div>
       </div>

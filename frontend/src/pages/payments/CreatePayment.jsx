@@ -2,6 +2,7 @@
 import { useState } from 'react'
 import { createPayment } from '../../services/paymentService'
 import { savePaymentToHistory } from '../../services/paymentHistoryService'
+import { getApiErrorMessage } from '../../services/api'
 
 function CreatePayment() {
   const [amount, setAmount] = useState('')
@@ -55,20 +56,22 @@ function CreatePayment() {
 
       setPayment(response)
 
-// Save the successful payment in browser history
-try {
-  savePaymentToHistory(response)
-  setSuccess('Payment created successfully and saved to payment history.')
-} catch (historyError) {
-  console.error('Payment history storage failed:', historyError)
-  setSuccess('Payment created successfully, but could not be saved to local history.')
-}
+      // Save the successful payment in browser history.
+      try {
+        savePaymentToHistory(response)
+        setSuccess('Payment created successfully and saved to payment history.')
+      } catch (historyError) {
+        console.error('Payment history storage failed:', historyError)
+        setSuccess('Payment created successfully, but could not be saved to local history.')
+      }
 
-setIdempotencyKey('')
+      setIdempotencyKey('')
     } catch (err) {
       setError(
-        err.response?.data?.detail ||
+        getApiErrorMessage(
+          err,
           'Unable to create payment. Please check the API connection and try again.',
+        ),
       )
     } finally {
       setLoading(false)

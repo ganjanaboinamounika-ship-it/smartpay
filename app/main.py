@@ -1,8 +1,12 @@
 import logging
 import os
 from urllib.parse import urlsplit
+import asyncio
+from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
+from fastapi.responses import JSONResponse
+from sqlalchemy.exc import InterfaceError, OperationalError
 from starlette.concurrency import run_in_threadpool
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy import text
@@ -18,7 +22,33 @@ from app.core.database import engine
 from app.core.redis import check_redis_connection
 from app.workers.tasks import recover_pending_webhooks_locally
 
+from app.core.logging_config import configure_logging
+
+configure_logging()
+
 logger = logging.getLogger(__name__)
+
+WEBHOOK_RECOVERY_INTERVAL_SECONDS = 60
+WEBHOOK_RECOVERY_BATCH_SIZE = 1
+
+
+async def _webhook_recovery_loop():
+    """Periodically recover pending webhook deliveries locally."""
+
+    while True:
+        await asyncio.sleep(WEBHOOK_RECOVERY_INTERVAL_SECONDS)
+
+        try:
+            await run_in_threadpool(
+                recover_pending_webhooks_locally,
+                max_deliveries=WEBHOOK_RECOVERY_BATCH_SIZE,
+            )
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.exception(
+                "Periodic local webhook recovery failed"
+            )
 
 class ProductionWebhookRecoveryMiddleware:
     """Run limited webhook recovery after an API response and its background tasks."""
@@ -119,6 +149,26 @@ def create_app(
     is_production = environment == "production"
     is_development = environment in {"development", "testing"}
 
+    @asynccontextmanager
+    async def lifespan(app: FastAPI):
+        recovery_task = None
+
+        if is_production:
+            recovery_task = asyncio.create_task(
+                _webhook_recovery_loop()
+            )
+
+        try:
+            yield
+        finally:
+            if recovery_task is not None:
+                recovery_task.cancel()
+
+                try:
+                    await recovery_task
+                except asyncio.CancelledError:
+                    pass
+
     app = FastAPI(
         title=settings.APP_NAME,
         version=settings.APP_VERSION,
@@ -129,6 +179,32 @@ def create_app(
         docs_url=None if is_production else "/docs",
         redoc_url=None if is_production else "/redoc",
         openapi_url=None if is_production else "/openapi.json",
+        lifespan=lifespan,
+    )
+
+    async def database_connectivity_error_handler(request, exc):
+        logger.error(
+            "Database connectivity error",
+            exc_info=(type(exc), exc, exc.__traceback__),
+        )
+        return JSONResponse(
+            status_code=503,
+            content={
+                "success": False,
+                "detail": (
+                    "Database temporarily unavailable. "
+                    "Please try again."
+                ),
+            },
+        )
+
+    app.add_exception_handler(
+        OperationalError,
+        database_connectivity_error_handler,
+    )
+    app.add_exception_handler(
+        InterfaceError,
+        database_connectivity_error_handler,
     )
 
     allowed_origins = build_allowed_origins(
@@ -173,6 +249,36 @@ def create_app(
             "success": True,
             "status": "healthy",
         }
+    @app.get("/health/ready")
+    def readiness_check():
+        database_ready = False
+        redis_ready = False
+
+        try:
+            with engine.connect() as connection:
+                connection.execute(text("SELECT 1"))
+            database_ready = True
+        except Exception:
+            logger.exception("Database readiness check failed")
+
+        try:
+            redis_ready = check_redis_connection()
+        except Exception:
+            logger.exception("Redis readiness check failed")
+
+        is_ready = database_ready and redis_ready
+
+        return JSONResponse(
+            status_code=200 if is_ready else 503,
+            content={
+                "success": is_ready,
+                "status": "ready" if is_ready else "not_ready",
+                "dependencies": {
+                    "database": "connected" if database_ready else "unavailable",
+                    "redis": "connected" if redis_ready else "unavailable",
+                },
+            },
+        )
 
     if is_development:
 

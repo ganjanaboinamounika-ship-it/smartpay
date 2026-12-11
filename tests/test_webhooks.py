@@ -24,7 +24,12 @@ def setup_webhook_user(client, email="webhookuser@example.com"):
     return login.json()["access_token"]
 
 
-def create_endpoint(client, token, monkeypatch):
+def create_endpoint(
+    client,
+    token,
+    monkeypatch,
+    url="https://example.com/webhook",
+):
     monkeypatch.setattr(
         webhook_api,
         "validate_webhook_url",
@@ -40,7 +45,7 @@ def create_endpoint(client, token, monkeypatch):
         "/api/v1/webhooks",
         headers={"Authorization": f"Bearer {token}"},
         json={
-            "url": "https://example.com/webhook",
+            "url": url,
             "events": ["payment.success", "payment.failed"],
         },
     )
@@ -360,3 +365,155 @@ def test_production_retry_uses_local_background_delivery(
     assert response.status_code == 200
     assert response.json()["status"] == "PENDING"
     assert executed == [delivery.id]
+
+def test_webhook_active_endpoint_limit_and_deactivated_slot(
+    client, monkeypatch
+):
+    token = setup_webhook_user(client)
+
+    for index in range(10):
+        response = create_endpoint(
+            client,
+            token,
+            monkeypatch,
+            url=f"https://example.com/webhook-{index}",
+        )
+        assert response.status_code == 201
+
+    blocked = create_endpoint(
+        client,
+        token,
+        monkeypatch,
+        url="https://example.com/webhook-over-limit",
+    )
+    assert blocked.status_code == 409
+
+    endpoints = client.get(
+        "/api/v1/webhooks",
+        headers={"Authorization": f"Bearer {token}"},
+    )
+    first_id = endpoints.json()[0]["id"]
+
+    deactivated = client.post(
+        f"/api/v1/webhooks/{first_id}/deactivate",
+        headers={"Authorization": f"Bearer {token}"},
+    )
+    assert deactivated.status_code == 200
+
+    allowed = create_endpoint(
+        client,
+        token,
+        monkeypatch,
+        url="https://example.com/webhook-after-deactivation",
+    )
+    assert allowed.status_code == 201
+
+
+def test_webhook_registration_rate_limit_returns_429(
+    client, monkeypatch
+):
+    token = setup_webhook_user(client)
+    monkeypatch.setattr(
+        webhook_api,
+        "check_and_record_webhook_registration",
+        lambda user_id: False,
+    )
+
+    response = create_endpoint(client, token, monkeypatch)
+
+    assert response.status_code == 429
+
+
+def test_webhook_registration_rate_limit_unavailable_returns_503(
+    client, monkeypatch
+):
+    from app.services.webhook_rate_limit_service import (
+        WebhookRateLimitUnavailable,
+    )
+
+    token = setup_webhook_user(client)
+
+    def unavailable(user_id):
+        raise WebhookRateLimitUnavailable
+
+    monkeypatch.setattr(
+        webhook_api,
+        "check_and_record_webhook_registration",
+        unavailable,
+    )
+
+    response = create_endpoint(client, token, monkeypatch)
+
+    assert response.status_code == 503
+
+
+def test_webhook_retry_rate_limit_returns_429(
+    client, db_session, monkeypatch
+):
+    token, endpoint_id, delivery = setup_webhook_delivery(
+        client, db_session, monkeypatch
+    )
+    monkeypatch.setattr(
+        webhook_api,
+        "check_and_record_webhook_retry",
+        lambda user_id: False,
+    )
+
+    response = client.post(
+        f"/api/v1/webhooks/deliveries/{delivery.id}/retry",
+        headers={"Authorization": f"Bearer {token}"},
+    )
+
+    assert response.status_code == 429
+
+
+def test_webhook_retry_rate_limit_unavailable_returns_503(
+    client, db_session, monkeypatch
+):
+    from app.services.webhook_rate_limit_service import (
+        WebhookRateLimitUnavailable,
+    )
+
+    token, endpoint_id, delivery = setup_webhook_delivery(
+        client, db_session, monkeypatch
+    )
+
+    def unavailable(user_id):
+        raise WebhookRateLimitUnavailable
+
+    monkeypatch.setattr(
+        webhook_api,
+        "check_and_record_webhook_retry",
+        unavailable,
+    )
+
+    response = client.post(
+        f"/api/v1/webhooks/deliveries/{delivery.id}/retry",
+        headers={"Authorization": f"Bearer {token}"},
+    )
+
+    assert response.status_code == 503
+
+
+def test_webhook_retry_cannot_exceed_ten_delivery_attempts(
+    client, db_session, monkeypatch
+):
+    token, endpoint_id, delivery = setup_webhook_delivery(
+        client, db_session, monkeypatch
+    )
+
+    delivery.max_attempts = 10
+    delivery.attempts = 10
+    db_session.commit()
+
+    response = client.post(
+        f"/api/v1/webhooks/deliveries/{delivery.id}/retry",
+        headers={"Authorization": f"Bearer {token}"},
+    )
+
+    assert response.status_code == 409
+
+    db_session.refresh(delivery)
+    assert delivery.status == "FAILED"
+    assert delivery.max_attempts == 10
+    assert delivery.attempts == 10

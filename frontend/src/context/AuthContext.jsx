@@ -1,4 +1,3 @@
-
 import {
   createContext,
   useContext,
@@ -20,9 +19,19 @@ export function AuthProvider({ children }) {
   const [user, setUser] = useState(null)
   const [loading, setLoading] = useState(true)
 
-  // Restore the logged-in user when the application opens
+  // Restore the logged-in user and handle expired sessions.
   useEffect(() => {
     let isMounted = true
+
+    function handleUnauthorized() {
+      logoutUser()
+
+      if (isMounted) {
+        setUser(null)
+      }
+    }
+
+    window.addEventListener('smartpay:unauthorized', handleUnauthorized)
 
     async function loadUser() {
       if (!hasToken()) {
@@ -53,6 +62,10 @@ export function AuthProvider({ children }) {
 
     return () => {
       isMounted = false
+      window.removeEventListener(
+        'smartpay:unauthorized',
+        handleUnauthorized,
+      )
     }
   }, [])
 

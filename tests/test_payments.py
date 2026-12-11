@@ -1,6 +1,7 @@
 from types import SimpleNamespace
 
 import pytest
+import redis
 
 import app.services.payment_verification_service as verification_service
 import app.services.wallet_service as wallet_service
@@ -602,23 +603,94 @@ def test_wallet_payment_rolls_back_on_unexpected_ledger_error(
 
     assert payment_entries == []
 
+
 def test_production_payment_verification_uses_local_dispatcher(
     client, monkeypatch
 ):
     import app.api.v1.payments as payments_api
 
-    token = register_and_login(client, "production-payment@example.com")
-    payment_response = create_test_payment(client, token)
+    token = register_and_login(
+        client,
+        "production-payment@example.com",
+    )
+
+    # Step 1: Fund the user's wallet.
+    funding = top_up_test_wallet(client, token)
+    assert funding.status_code == 201
+
+    # Step 2: Create a WALLET payment.
+    payment_response = create_test_payment(
+        client,
+        token,
+        key="production-wallet-payment-001",
+        payment_method="WALLET",
+    )
 
     assert payment_response.status_code == 201
 
     executed = []
 
+    # Step 3: Simulate verification and webhook dispatch.
     def fake_verify_payment(**kwargs):
         kwargs["webhook_dispatcher"]([
             SimpleNamespace(id=98765)
         ])
         return kwargs["payment"]
+
+    # Step 4: Configure production environment.
+    monkeypatch.setattr(
+        payments_api.settings,
+        "ENVIRONMENT",
+        "production",
+    )
+
+    monkeypatch.setattr(
+        payments_api,
+        "verify_payment",
+        fake_verify_payment,
+    )
+
+    # Step 5: Verify that webhook delivery uses local execution.
+    monkeypatch.setattr(
+        payments_api.deliver_webhook,
+        "run",
+        lambda delivery_id: executed.append(delivery_id),
+    )
+
+    monkeypatch.setattr(
+        payments_api.deliver_webhook,
+        "delay",
+        lambda delivery_id: pytest.fail(
+            "Production verification must not use Celery."
+        ),
+    )
+
+    # Step 6: Submit the verification request.
+    response = client.post(
+        "/api/v1/payments/verify",
+        headers={"Authorization": f"Bearer {token}"},
+        json={
+            "payment_id": payment_response.json()["id"],
+        },
+    )
+
+    # Step 7: Validate the result.
+    assert response.status_code == 200
+    assert executed == [98765]
+
+def test_production_rejects_mock_verification_for_non_wallet_payment(
+    client,
+    monkeypatch,
+):
+    import app.api.v1.payments as payments_api
+
+    token = register_and_login(
+        client,
+        "production-upi@example.com",
+    )
+    payment = create_test_payment(client, token)
+
+    assert payment.status_code == 201
 
     monkeypatch.setattr(
         payments_api.settings,
@@ -628,18 +700,8 @@ def test_production_payment_verification_uses_local_dispatcher(
     monkeypatch.setattr(
         payments_api,
         "verify_payment",
-        fake_verify_payment,
-    )
-    monkeypatch.setattr(
-        payments_api.deliver_webhook,
-        "run",
-        lambda delivery_id: executed.append(delivery_id),
-    )
-    monkeypatch.setattr(
-        payments_api.deliver_webhook,
-        "delay",
-        lambda delivery_id: pytest.fail(
-            "Production verification must not use Celery."
+        lambda **kwargs: pytest.fail(
+            "Production must not call mock payment verification."
         ),
     )
 
@@ -647,10 +709,88 @@ def test_production_payment_verification_uses_local_dispatcher(
         "/api/v1/payments/verify",
         headers={"Authorization": f"Bearer {token}"},
         json={
-            "payment_id": payment_response.json()["id"],
+            "payment_id": payment.json()["id"],
             "gateway_status": "SUCCESS",
         },
     )
 
-    assert response.status_code == 200
-    assert executed == [98765]
+    assert response.status_code == 503
+    assert response.json()["detail"] == (
+        "Real payment gateway integration is not configured. "
+        "Mock payment verification is disabled in production."
+    )
+
+    payment_status = client.get(
+        f"/api/v1/payments/{payment.json()['id']}",
+        headers={"Authorization": f"Bearer {token}"},
+    )
+
+    assert payment_status.status_code == 200
+    assert payment_status.json()["status"] == "PENDING"
+    assert payment_status.json()["gateway_transaction_id"] is None
+
+
+def test_redis_failure_keeps_wallet_payment_pending(
+    client,
+    monkeypatch,
+):
+    token = register_and_login(
+        client,
+        "redisfailure@example.com",
+    )
+
+    funding = top_up_test_wallet(client, token)
+    assert funding.status_code == 201
+
+    payment = create_test_payment(
+        client,
+        token,
+        key="redis-failure-wallet-payment",
+        amount="100.00",
+        payment_method="WALLET",
+    )
+    assert payment.status_code == 201
+
+    def fail_redis(**kwargs):
+        raise redis.RedisError("Redis unavailable")
+
+    monkeypatch.setattr(
+        verification_service,
+        "record_transaction_and_count",
+        fail_redis,
+    )
+    monkeypatch.setattr(
+        verification_service,
+        "debit_wallet_for_payment",
+        lambda **kwargs: pytest.fail(
+            "Wallet must not be debited when fraud detection is unavailable."
+        ),
+    )
+    monkeypatch.setattr(
+        verification_service,
+        "process_mock_payment",
+        lambda **kwargs: pytest.fail(
+            "Gateway processing must not run when fraud detection is unavailable."
+        ),
+    )
+
+    response = client.post(
+        "/api/v1/payments/verify",
+        headers={"Authorization": f"Bearer {token}"},
+        json={"payment_id": payment.json()["id"]},
+    )
+
+    assert response.status_code == 503
+    assert response.json()["detail"] == (
+        "Fraud detection is temporarily unavailable. "
+        "Please retry payment verification."
+    )
+
+    payment_status = client.get(
+        f"/api/v1/payments/{payment.json()['id']}",
+        headers={"Authorization": f"Bearer {token}"},
+    )
+
+    assert payment_status.status_code == 200
+    assert payment_status.json()["status"] == "PENDING"
+    assert get_test_wallet_balance(client, token) == "500.00"

@@ -3,6 +3,7 @@ import { useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import { Eye, EyeOff, ShieldCheck, UserPlus } from 'lucide-react'
 import { useAuth } from '../../context/AuthContext'
+import { getApiErrorMessage } from '../../services/api'
 
 function Register() {
   const navigate = useNavigate()
@@ -46,8 +47,10 @@ function Register() {
       }, 1500)
     } catch (err) {
       setError(
-        err.response?.data?.detail ||
-        'Registration failed. Please try again.',
+        getApiErrorMessage(
+          err,
+          'Registration failed. Please try again.',
+        ),
       )
     } finally {
       setLoading(false)
@@ -220,7 +223,7 @@ function Register() {
           </p>
 
           <p className="mt-8 text-center text-xs text-slate-500">
-            SMARTPAY - Development Environment
+            SMARTPAY - {import.meta.env.MODE === "production" ? "Production" : import.meta.env.MODE === "development" ? "Development" : import.meta.env.MODE} Environment
           </p>
         </div>
       </div>

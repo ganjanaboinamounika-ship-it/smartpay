@@ -155,6 +155,7 @@ def test_concurrent_wallet_payment_verification_debits_once(
     from app.models.ledger_entry import LedgerEntry
     from app.models.ledger_transaction import LedgerTransaction
     from app.models.payment import Payment, PaymentMethod, PaymentStatus
+    from app.models.webhook import WebhookDelivery, WebhookEndpoint
     from app.services import payment_verification_service as verification_service
     from app.services.wallet_service import get_wallet_balance
 
@@ -205,6 +206,18 @@ def test_concurrent_wallet_payment_verification_debits_once(
                 amount=Decimal("500.00"),
                 transaction_reference=f"FUND-{unique_id}",
             )
+
+            webhook_endpoint = WebhookEndpoint(
+                user_id=user.id,
+                url=f"https://example.com/webhook/{unique_id}",
+                secret_encrypted="test-encrypted-secret",
+                events=["payment.success"],
+                is_active=True,
+            )
+            setup_db.add(webhook_endpoint)
+            setup_db.flush()
+
+            webhook_endpoint_id = webhook_endpoint.id
 
             payment = Payment(
                 transaction_id=transaction_reference,
@@ -392,6 +405,23 @@ def test_concurrent_wallet_payment_verification_debits_once(
             ).all()
 
             assert len(payment_debits) == 1
+            # Exactly one success webhook delivery must exist.
+            webhook_deliveries = verify_db.scalars(
+                select(WebhookDelivery).where(
+                    WebhookDelivery.payment_id == payment_id,
+                    WebhookDelivery.endpoint_id == webhook_endpoint_id,
+                    WebhookDelivery.event_type == "payment.success",
+                )
+            ).all()
+
+            assert len(webhook_deliveries) == 1
+
+            delivery = webhook_deliveries[0]
+
+            assert delivery.event_id == delivery.payload["id"]
+            assert delivery.payload["type"] == "payment.success"
+            assert delivery.payload["data"]["payment"]["status"] == "SUCCESS"
+            assert delivery.status == "PENDING"
 
     finally:
         # Preserve immutable ledger history in the dedicated test database.
