@@ -159,22 +159,39 @@ Base URL: `http://127.0.0.1:8000`
 
 | Method | Endpoint |
 |---|---|
-| POST | `/api/v1/payments` |
+| POST | `/api/v1/payments/create` |
 | POST | `/api/v1/payments/verify` |
 | GET | `/api/v1/payments/{payment_id}` |
 
 Payment creation requires an `Idempotency-Key` request header.
 
+### Wallet
+
+| Method | Endpoint |
+|---|---|
+| GET | `/api/v1/wallet/balance` |
+| POST | `/api/v1/wallet/top-up` |
+| POST | `/api/v1/wallet/transfer` |
+| GET | `/api/v1/wallet/transactions` |
+
 ### Webhooks
 
 | Method | Endpoint |
 |---|---|
-| GET | `/api/v1/webhooks` |
 | POST | `/api/v1/webhooks` |
+| GET | `/api/v1/webhooks` |
 | POST | `/api/v1/webhooks/{endpoint_id}/deactivate` |
 | GET | `/api/v1/webhooks/deliveries` |
 | GET | `/api/v1/webhooks/deliveries/{delivery_id}` |
 | POST | `/api/v1/webhooks/deliveries/{delivery_id}/retry` |
+
+### Role-Based Access Control (RBAC)
+
+| Method | Endpoint |
+|---|---|
+| GET | `/api/v1/rbac/customer-test` |
+| GET | `/api/v1/rbac/admin-test` |
+| GET | `/api/v1/rbac/fraud-analyst-test` |
 
 ### Health Checks
 
@@ -183,7 +200,15 @@ Payment creation requires an `Idempotency-Key` request header.
 | GET | `/health` |
 | GET | `/health/ready` |
 
-Additional API routes are available for wallet operations, payment history, and role-based access control.
+### Development-Only Endpoints
+
+| Method | Endpoint |
+|---|---|
+| POST | `/mock-gateway/payment` |
+| GET | `/health/redis` |
+| GET | `/health/db` |
+
+The mock gateway and additional Redis/database health endpoints are registered only in development mode.
 
 ## 7. Installation and Setup
 
