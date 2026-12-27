@@ -1,45 +1,71 @@
-# SMARTPAY - Smart Payment & Fraud Detection API
+# SmartPay – Smart Payment & Fraud Detection API
 
-A backend payment processing simulation and fraud detection platform built using **Python, FastAPI, PostgreSQL, Redis, RabbitMQ, and Celery**.
+A secure payment processing simulation and fraud detection platform built using **FastAPI, Python, PostgreSQL, Redis, RabbitMQ, Celery, React, and Vite**.
 
-SmartPay demonstrates secure authentication, payment verification, fraud risk scoring, asynchronous webhook delivery, retry handling, and automated recovery.
+SmartPay demonstrates secure authentication, payment processing, fraud risk assessment, idempotency, wallet management, asynchronous webhook delivery, and automatic recovery.
 
-> **Project type:** Educational / Academic Backend Project
-> **Version:** 1.0.0
+**Project Type:** Educational / Academic Full-Stack Project  
+**Version:** 1.0.0  
+**Status:** Implemented and deployed
+
+---
 
 ## 1. Project Overview
 
-SmartPay simulates a digital payment processing platform that allows users to create and verify payments while applying fraud detection and risk assessment.
+SmartPay is a digital payment processing simulation designed to demonstrate how modern payment systems handle transactions securely and reliably.
 
-The platform also supports asynchronous webhook notifications, automatic retry handling, and recovery of pending webhook deliveries.
+The application allows users to register, authenticate, manage their wallets, create payments, and view payment history. It incorporates fraud detection mechanisms to assess transaction risk and prevent suspicious activities.
+
+The platform also implements idempotency protection, asynchronous webhook notifications, automatic retry handling, and recovery mechanisms to improve payment reliability.
 
 ## 2. Key Features
 
-- User registration and login
-- JWT-based authentication
-- Argon2 password hashing
-- Role-based access control (RBAC)
-- Payment creation and verification
-- Mock payment gateway integration
-- Fraud detection and risk scoring
-- Idempotency protection
-- Redis caching and rate limiting
-- RabbitMQ message broker
-- Celery background task processing
-- Webhook registration and delivery
-- Automatic webhook retry and recovery
-- Payment and webhook delivery tracking
-- PostgreSQL database integration
-- Alembic database migrations
-- Swagger/OpenAPI documentation
-- Automated API testing
-- Docker Compose infrastructure
+### Authentication and Security
+- User registration and login.
+- JWT-based authentication.
+- Argon2 password hashing.
+- Role-Based Access Control (RBAC).
+- Authentication rate limiting.
+- Secure environment configuration.
+
+### Payment and Wallet Management
+- Payment creation and verification.
+- Wallet balance management.
+- Payment history tracking.
+- Payment transaction processing.
+- Idempotency protection against duplicate payments.
+- PostgreSQL transaction management.
+
+### Fraud Detection
+- Fraud risk scoring.
+- Transaction risk assessment.
+- Fraud detection rules.
+- Risk-level classification.
+
+### Asynchronous Processing
+- Redis caching and rate limiting.
+- RabbitMQ message broker.
+- Celery background task processing.
+- Webhook registration and delivery.
+- Automatic webhook retry and recovery.
+- Payment and webhook delivery tracking.
+
+### Development and Deployment
+- RESTful API architecture.
+- Swagger/OpenAPI documentation.
+- Alembic database migrations.
+- Automated backend testing.
+- Docker Compose infrastructure.
+- React-based frontend.
+- Production deployment.
 
 ## 3. Technology Stack
 
 | Component | Technology |
 |---|---|
 | Backend | Python, FastAPI |
+| Frontend | React, Vite |
+| Styling | Tailwind CSS |
 | Database | PostgreSQL |
 | ORM | SQLAlchemy |
 | Migrations | Alembic |
@@ -51,38 +77,75 @@ The platform also supports asynchronous webhook notifications, automatic retry h
 | API Documentation | Swagger / OpenAPI |
 | Testing | Pytest, HTTPX |
 | Containerization | Docker, Docker Compose |
+| Deployment | Render |
+| Version Control | Git, GitHub |
 
 ## 4. System Architecture
 
 ```text
-                 Client / Swagger UI
-                         |
-                         v
-                  FastAPI Backend
-                         |
-          +--------------+--------------+
-          |              |              |
-          v              v              v
-      PostgreSQL       Redis        Fraud Engine
-          |                             |
-          +--------------+--------------+
-                         |
-                         v
-                   RabbitMQ
-                         |
-                         v
-                   Celery Worker
-                         |
-                         v
-                 Webhook Delivery
-                         |
-                         v
-                  External Receiver
+             User / React Frontend
+                      |
+                      v
+                FastAPI Backend
+                      |
+          +-----------+-----------+
+          |           |           |
+          v           v           v
+      PostgreSQL    Redis     Fraud Engine
+          |
+          v
+      Payment Processing
+          |
+          v
+       RabbitMQ
+          |
+          v
+     Celery Worker
+          |
+          v
+    Webhook Delivery
+          |
+          v
+   External Receiver
 ```
 
 Celery Beat periodically schedules pending webhook recovery tasks.
 
-## 5. API Endpoints
+## 5. Project Structure
+
+```text
+smartpay/
+│
+├── app/
+│   ├── api/
+│   │   └── v1/
+│   ├── core/
+│   ├── models/
+│   ├── schemas/
+│   ├── services/
+│   ├── workers/
+│   └── main.py
+│
+├── frontend/
+│   ├── src/
+│   │   ├── components/
+│   │   ├── context/
+│   │   ├── pages/
+│   │   └── services/
+│   └── package.json
+│
+├── tests/
+├── alembic/
+├── requirements.txt
+├── docker-compose.yml
+├── pytest.ini
+├── README.md
+└── .env.example
+```
+
+## 6. API Endpoints
+
+Base URL: `http://127.0.0.1:8000`
 
 ### Authentication
 
@@ -92,21 +155,15 @@ Celery Beat periodically schedules pending webhook recovery tasks.
 | POST | `/api/v1/auth/login` |
 | GET | `/api/v1/auth/me` |
 
-### Role-Based Access Control
-
-| Method | Endpoint |
-|---|---|
-| GET | `/api/v1/rbac/customer-test` |
-| GET | `/api/v1/rbac/admin-test` |
-| GET | `/api/v1/rbac/fraud-analyst-test` |
-
 ### Payments
 
 | Method | Endpoint |
 |---|---|
-| POST | `/api/v1/payments/create` |
+| POST | `/api/v1/payments` |
 | POST | `/api/v1/payments/verify` |
 | GET | `/api/v1/payments/{payment_id}` |
+
+Payment creation requires an `Idempotency-Key` request header.
 
 ### Webhooks
 
@@ -124,109 +181,108 @@ Celery Beat periodically schedules pending webhook recovery tasks.
 | Method | Endpoint |
 |---|---|
 | GET | `/health` |
-| GET | `/health/redis` |
+| GET | `/health/ready` |
 
-### Development Mock Gateway
+Additional API routes are available for wallet operations, payment history, and role-based access control.
 
-| Method | Endpoint |
-|---|---|
-| POST | `/mock-gateway/payment` |
-
-The mock gateway is available only in development and testing environments.
-
-## 6. Installation and Setup
+## 7. Installation and Setup
 
 ### Prerequisites
 
-- Python 3.14 or compatible version
-- PostgreSQL
-- Redis
-- RabbitMQ
-- Docker Desktop
-- Git
+- Python 3.14 or compatible version.
+- Node.js and npm.
+- PostgreSQL.
+- Redis.
+- RabbitMQ.
+- Docker Desktop.
+- Git.
 
-### Clone the repository
+### Clone the Repository
 
 ```powershell
-git clone YOUR_GITHUB_REPOSITORY_URL
+git clone https://github.com/ganjanaboinamounika-ship-it/smartpay.git
 cd smartpay
 ```
 
-### Create a virtual environment
+### Backend Setup
+
+Create a virtual environment:
 
 ```powershell
 python -m venv venv
 .\venv\Scripts\Activate.ps1
 ```
 
-### Install dependencies
+Install dependencies:
 
 ```powershell
 pip install -r requirements.txt
 ```
 
-### Configure environment variables
+### Frontend Setup
+
+```powershell
+cd frontend
+npm install
+cd ..
+```
+
+### Environment Configuration
 
 Create a `.env` file using `.env.example` as a reference.
 
-Configure the required database, Redis, RabbitMQ, JWT, and webhook settings.
+Configure the required:
 
-Never commit `.env` or actual secrets to GitHub.
+- PostgreSQL database settings.
+- Redis connection.
+- RabbitMQ connection.
+- JWT secret.
+- Webhook encryption settings.
+- Frontend URL.
 
-### Start infrastructure
+Never commit `.env` or actual secret credentials to GitHub.
+
+### Start Infrastructure
 
 ```powershell
 docker compose up -d
 ```
 
-### PostgreSQL database roles
-
-SmartPay uses separate PostgreSQL roles with different permissions:
-
-- `smartpay_runtime`: API and Celery application operations.
-- `smartpay_migrator`: Alembic database schema migrations.
-- `smartpay_tester`: isolated PostgreSQL integration tests.
-
-Configure `DATABASE_URL`, `MIGRATION_DATABASE_URL`, and
-`TEST_DATABASE_URL` in your local `.env` file using `.env.example`.
-
-### Run database migrations
-
-Alembic uses `MIGRATION_DATABASE_URL` for schema changes. If it is
-unset, Alembic falls back to `DATABASE_URL`.
-
-Run migrations from the project root:
+### Database Migrations
 
 ```powershell
 .\venv\Scripts\python.exe -m alembic upgrade head
 ```
 
-For Render deployments, application services should use the
-`smartpay_runtime` connection through `DATABASE_URL`. Do not add
-`MIGRATION_DATABASE_URL` to the API or Celery service environments.
-Run migrations separately as a controlled operator task using the
-`smartpay_migrator` credentials from a trusted environment.
+SmartPay uses separate PostgreSQL roles for runtime operations, migrations, and isolated testing.
 
-## 7. Running the Application
+## 8. Running the Application
 
-Keep each service running in a separate PowerShell terminal.
+Run each service in a separate PowerShell terminal.
 
-### Terminal 1 – FastAPI
+### Terminal 1 – FastAPI Backend
 
 ```powershell
-uvicorn app.main:app --host 127.0.0.1 --port 8000 --reload
+.\venv\Scripts\python.exe -m uvicorn app.main:app --host 127.0.0.1 --port 8000 --reload
 ```
 
 ### Terminal 2 – Celery Worker
 
 ```powershell
-celery -A app.workers.celery_app:celery_app worker --loglevel=info --pool=solo
+.\venv\Scripts\celery.exe -A app.workers.celery_app:celery_app worker --loglevel=info --pool=solo
 ```
 
 ### Terminal 3 – Celery Beat
 
 ```powershell
-celery -A app.workers.celery_app:celery_app beat --loglevel=info
+.\venv\Scripts\celery.exe -A app.workers.celery_app:celery_app beat --loglevel=info
+```
+
+### Terminal 4 – React Frontend
+
+```powershell
+cd frontend
+npm run dev
 ```
 
 ### API Documentation
@@ -235,77 +291,55 @@ Open:
 
 http://127.0.0.1:8000/docs
 
-## 8. Testing
+API documentation is available in development mode. Production API documentation is disabled.
 
-Run the complete test suite:
+## 9. Testing
 
-```powershell
-.\venv\Scripts\python.exe -m pytest -q
-```
-
-Run PostgreSQL integration tests against the isolated test database:
+Run the complete backend test suite:
 
 ```powershell
-.\venv\Scripts\python.exe -m pytest .\tests\test_postgres_integration.py -v --run-postgres
+.\venv\Scripts\python.exe -m pytest -q -p no:cacheprovider
 ```
 
-The PostgreSQL test configuration uses `TEST_DATABASE_URL` and the
-dedicated `smartpay_tester` role. Keep test credentials separate
-from runtime and migration credentials.
-
-Latest full-suite verification:
-
-```text
-176 passed, 4 skipped, 1 warning
-```
-
-Verify the database migration revision:
+Run PostgreSQL concurrency testing:
 
 ```powershell
-.\venv\Scripts\python.exe -m alembic current
-.\venv\Scripts\python.exe -m alembic heads
+.\venv\Scripts\python.exe -m pytest -q -p no:cacheprovider --run-postgres tests/test_payment_idempotency_concurrency.py
 ```
 
-Both should display the same migration revision.
+Run frontend lint:
 
-## 9. Verified Project Results
+```powershell
+cd frontend
+npm run lint
+```
+
+Build the frontend:
+
+```powershell
+npm run build
+```
+
+### Latest Verification Results
 
 | Verification | Result |
 |---|---|
-| Automated tests | 176 passed, 4 skipped |
-| PostgreSQL | Connected |
-| Redis | Connected |
-| RabbitMQ | Connected |
-| Celery Worker | Started successfully |
-| Celery Beat | Scheduled tasks successfully |
-| Payment creation | HTTP 201 |
-| Payment verification | HTTP 200 |
-| Webhook registration | HTTP 201 |
-| Webhook delivery | HTTP 200 |
-| Webhook recovery task | Successful |
+| Backend automated tests | 255 passed, 5 skipped |
+| PostgreSQL concurrency test | 1 passed |
+| Frontend ESLint | Passed |
+| Frontend production build | Passed |
+| Production backend health | Healthy |
+| Production frontend | HTTP 200 |
+| User registration and login | Verified |
+| Wallet balance and history | Verified |
+| Payment workflow | Verified |
+| Logout and login | Verified |
 
-### Successful Payment Example
+## 10. Webhook Integration
 
-- Payment ID: 45
-- Amount: INR 100.00
-- Payment method: UPI
-- Status: SUCCESS
-- Fraud score: 0
-- Risk level: LOW
-
-### Successful Webhook Example
-
-- Event: `payment.success`
-- Delivery status: DELIVERED
-- HTTP response: 200
-- Delivery attempts: 1
-- Maximum attempts: 5
-
-## 10. Webhook Integration Guide
+SmartPay supports asynchronous webhook notifications for payment events.
 
 ### Supported Events
-
-SmartPay currently supports these webhook events:
 
 | Event | Description |
 |---|---|
@@ -314,110 +348,97 @@ SmartPay currently supports these webhook events:
 
 ### Webhook Request Headers
 
-SmartPay sends webhook notifications using HTTP POST with JSON payloads.
-
 | Header | Description |
 |---|---|
 | `Content-Type` | `application/json` |
-| `X-SmartPay-Event` | Event type, such as `payment.success`. |
-| `X-SmartPay-Event-ID` | Unique identifier for the event. |
-| `X-SmartPay-Signature` | HMAC-SHA256 signature of the exact request body. |
+| `X-SmartPay-Event` | Event type |
+| `X-SmartPay-Event-ID` | Unique event identifier |
+| `X-SmartPay-Signature` | HMAC-SHA256 signature |
 
 ### Signature Verification
 
-Each webhook endpoint receives a unique signing secret during registration.
-
-SmartPay signs the exact JSON request-body bytes using HMAC-SHA256.
+SmartPay signs webhook request bodies using HMAC-SHA256.
 
 The signature format is:
 
-`sha256=<hexadecimal_digest>`
+```text
+sha256=<hexadecimal_digest>
+```
 
-The receiving application should:
-
-1. Read the raw HTTP request body without modifying or re-serializing it.
-2. Calculate the HMAC-SHA256 digest using the endpoint's signing secret.
-3. Compare the calculated signature with `X-SmartPay-Signature` using a constant-time comparison.
-4. Reject requests with missing or invalid signatures.
-
-Never expose or log webhook signing secrets.
+Receiving applications should verify the signature against the original request body using a constant-time comparison.
 
 ### Duplicate Event Handling
 
-Webhook delivery uses retries and automatic recovery. Therefore, the same event may reach a receiver more than once.
+Webhook notifications may be delivered more than once because of retry and recovery mechanisms.
 
-Receivers should:
+Receiving applications should maintain a record of processed event IDs and avoid processing the same event multiple times.
 
-1. Read the unique event ID from `X-SmartPay-Event-ID` or the payload's `id`.
-2. Store processed event IDs in persistent storage.
-3. Process an event only if its ID has not already been processed.
-4. Return a successful HTTP response for an already-processed event.
+### Retry and Recovery
 
-This provides receiver-side idempotency and prevents duplicate business operations.
+- Successful HTTP 2xx responses acknowledge delivery.
+- Failed deliveries are retried automatically.
+- Delivery attempts are limited by the configured maximum.
+- Retry delays use exponential backoff.
+- Expired processing leases are recovered.
+- Manual retry is supported subject to retry limits.
 
-### Delivery and Retry Behavior
-
-- SmartPay considers any HTTP `2xx` response successful.
-- Failed delivery attempts are retried automatically.
-- Each delivery has a maximum of 5 automatic attempts by default.
-- Retry delays use exponential backoff, starting at 30 seconds and capped at 300 seconds.
-- Expired worker processing leases are recovered automatically.
-- Failed deliveries can also be retried manually through the API, subject to retry limits.
-
-A successful HTTP response acknowledges receipt; it does not guarantee that the receiver completed its own downstream business processing.
-
-### Example Event Payload
-
-```json
-{
-  "id": "evt_example",
-  "type": "payment.success",
-  "created_at": "2026-12-11T10:00:00Z",
-  "data": {
-    "payment": {
-      "id": 45,
-      "transaction_id": "txn_example",
-      "amount": "100.00",
-      "currency": "INR",
-      "payment_method": "UPI",
-      "status": "SUCCESS",
-      "gateway_transaction_id": null,
-      "fraud_score": 0,
-      "risk_level": "LOW"
-    }
-  }
-}
-```
-
-The example values are illustrative. Actual event payload values depend on the payment.
 ## 11. Security Considerations
 
-- JWT-based authentication
-- Argon2 password hashing
-- Role-based authorization
-- Production secret validation
-- Environment-based mock gateway restriction
-- Idempotency protection
-- Webhook delivery tracking
-- Retry and recovery mechanisms
+SmartPay implements:
 
-**Important:** SmartPay is an educational payment simulation. It is not a real payment processor and is not certified for PCI DSS compliance. Production use would require additional security audits, gateway integration, and operational controls.
+- JWT-based authentication.
+- Argon2 password hashing.
+- Role-based authorization.
+- Authentication rate limiting.
+- Production secret validation.
+- Payment idempotency.
+- Webhook signature verification.
+- Encrypted webhook secrets.
+- Safe error handling.
+- Database transaction management.
+- Restricted production API documentation.
 
-## 12. Project Status
+**Security Disclaimer:** SmartPay is an educational payment simulation. It is not a real payment processor and is not certified for PCI DSS compliance. Additional security audits, payment gateway integration, and operational controls would be required before any real-world financial use.
 
-**Core backend implementation and initial verification completed.**
+## 12. Live Deployment
 
-- Authentication and authorization – Completed
-- Payment processing simulation – Completed
-- Fraud detection – Implemented
-- Idempotency – Implemented
-- Redis and RabbitMQ integration – Verified
-- Celery background processing – Verified
-- Webhook delivery – Verified
-- Automatic recovery scheduling – Verified
-- Automated testing – 44 tests passed
-- Deployment preparation – Pending
+SmartPay is deployed using Render.
 
-## 13. License
+| Component | Deployment |
+|---|---|
+| Frontend | [Open SmartPay](https://smartpay-frontend-06te.onrender.com) |
+| Backend | [Backend Health](https://smartpay-api-pk8b.onrender.com/health) |
+| Source Code | [GitHub Repository](https://github.com/ganjanaboinamounika-ship-it/smartpay) |
+
+## 13. Project Status
+
+**Core implementation, testing, and production verification completed.**
+
+- Authentication and authorization – Completed.
+- Payment processing simulation – Completed.
+- Wallet management – Completed.
+- Fraud detection – Implemented.
+- Payment idempotency – Implemented.
+- Redis and RabbitMQ integration – Verified.
+- Celery background processing – Verified.
+- Webhook delivery and recovery – Verified.
+- Backend automated testing – Verified.
+- Frontend validation – Verified.
+- Production deployment – Verified.
+- End-to-end application workflow – Verified.
+
+## 14. Future Enhancements
+
+- Integration with a real payment gateway.
+- Advanced machine-learning-based fraud detection.
+- Enhanced transaction analytics.
+- Additional monitoring and alerting.
+- Expanded automated security testing.
+
+## 15. License
 
 This project is developed for educational and academic purposes.
+
+---
+
+**Developed as a Smart Payment and Fraud Detection API project.**
