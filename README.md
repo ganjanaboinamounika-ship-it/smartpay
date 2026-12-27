@@ -16,6 +16,8 @@ SmartPay is a digital payment processing simulation designed to demonstrate how 
 
 The application allows users to register, authenticate, manage their wallets, create payments, and view payment history. It incorporates fraud detection mechanisms to assess transaction risk and prevent suspicious activities.
 
+**Fraud dashboard limitation:** The current frontend fraud dashboard displays browser-local payment history, not all transactions stored in the database. Fraud monitoring is an educational simulation.
+
 The platform also implements idempotency protection, asynchronous webhook notifications, automatic retry handling, and recovery mechanisms to improve payment reliability.
 
 ## 2. Key Features
@@ -165,6 +167,8 @@ Base URL: `http://127.0.0.1:8000`
 
 Payment creation requires an `Idempotency-Key` request header.
 
+**Production payment limitation:** SmartPay currently operates as a payment simulation. Real UPI, card, and net-banking gateway integration is not configured. Mock payment verification is disabled in production, so creating a payment record does not mean that an actual payment has been completed.
+
 ### Wallet
 
 | Method | Endpoint |
@@ -173,6 +177,8 @@ Payment creation requires an `Idempotency-Key` request header.
 | POST | `/api/v1/wallet/top-up` |
 | POST | `/api/v1/wallet/transfer` |
 | GET | `/api/v1/wallet/transactions` |
+
+**Wallet UI limitation:** Wallet balance, top-up, transfer, and transaction APIs are documented in the backend. The current production frontend does not yet provide a wallet top-up page.
 
 ### Webhooks
 
@@ -357,7 +363,8 @@ npm run build
 | Production frontend | HTTP 200 |
 | User registration and login | Verified |
 | Wallet balance and history | Verified |
-| Payment workflow | Verified |
+| Payment record creation and history | Verified |
+| Real payment gateway settlement | Not configured |
 | Logout and login | Verified |
 
 ## 10. Webhook Integration
