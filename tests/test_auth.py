@@ -301,3 +301,60 @@ def test_rbac_route_rejects_missing_token(client):
     response = client.get("/api/v1/rbac/admin-test")
 
     assert response.status_code == 401
+def test_expired_access_token_is_rejected(client):
+    from datetime import datetime, timedelta, timezone
+    from jose import jwt
+    from app.core.config import settings
+
+    token = jwt.encode(
+        {
+            "sub": "1",
+            "role": "CUSTOMER",
+            "exp": datetime.now(timezone.utc) - timedelta(minutes=5),
+        },
+        settings.JWT_SECRET,
+        algorithm="HS256",
+    )
+
+    response = client.get(
+        "/api/v1/auth/me",
+        headers={"Authorization": f"Bearer {token}"},
+    )
+
+    assert response.status_code == 401
+
+
+def test_tampered_access_token_is_rejected(client):
+    token = create_access_token(user_id=1, role="CUSTOMER")
+    parts = token.split(".")
+    parts[2] = ("A" if parts[2][0] != "A" else "B") + parts[2][1:]
+    tampered_token = ".".join(parts)
+
+    response = client.get(
+        "/api/v1/auth/me",
+        headers={"Authorization": f"Bearer {tampered_token}"},
+    )
+
+    assert response.status_code == 401
+
+
+def test_access_token_without_subject_is_rejected(client):
+    from datetime import datetime, timedelta, timezone
+    from jose import jwt
+    from app.core.config import settings
+
+    token = jwt.encode(
+        {
+            "role": "CUSTOMER",
+            "exp": datetime.now(timezone.utc) + timedelta(minutes=5),
+        },
+        settings.JWT_SECRET,
+        algorithm="HS256",
+    )
+
+    response = client.get(
+        "/api/v1/auth/me",
+        headers={"Authorization": f"Bearer {token}"},
+    )
+
+    assert response.status_code == 401
